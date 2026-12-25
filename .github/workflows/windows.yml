@@ -48,10 +48,18 @@ jobs:
             $ucrtInc = Join-Path $env:UniversalCRTSdkDir "Include\$($env:UCRTVersion.TrimEnd('\'))\ucrt"
             $umInc = Join-Path $env:UniversalCRTSdkDir "Include\$($env:UCRTVersion.TrimEnd('\'))\um"
             $vcInc = Join-Path $env:VCToolsInstallDir "include"
-            Copy-Item (Join-Path $shareDir "ucrt.modulemap") (Join-Path $ucrtInc "module.modulemap") -Force
-            Copy-Item (Join-Path $shareDir "winsdk.modulemap") (Join-Path $umInc "module.modulemap") -Force
-            Copy-Item (Join-Path $shareDir "visualc.modulemap") (Join-Path $vcInc "module.modulemap") -Force
-            Copy-Item (Join-Path $shareDir "visualc.apinotes") (Join-Path $vcInc "visualc.apinotes") -Force
+            $maps = @(
+              @{ Src = "ucrt.modulemap"; Dst = (Join-Path $ucrtInc "module.modulemap") },
+              @{ Src = "winsdk.modulemap"; Dst = (Join-Path $umInc "module.modulemap") },
+              @{ Src = "visualc.modulemap"; Dst = (Join-Path $vcInc "module.modulemap") },
+              @{ Src = "visualc.apinotes"; Dst = (Join-Path $vcInc "visualc.apinotes") }
+            )
+            foreach ($m in $maps) {
+              $srcPath = Join-Path $shareDir $m.Src
+              if ((Test-Path $srcPath) -and (Test-Path (Split-Path -Parent $m.Dst))) {
+                Copy-Item $srcPath $m.Dst -Force
+              }
+            }
           }
 
       - name: Check Swift version
