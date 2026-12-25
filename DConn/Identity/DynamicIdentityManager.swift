@@ -95,11 +95,19 @@ public struct PersistedIdentityMetadata: Codable, Equatable, Sendable {
 /// Central manager owning DConn's long-term keys, protected root secret `Ki`,
 /// epoch-based pseudonym rotation, restart persistence, and grace-window cleanup.
 public final class DynamicIdentityManager: Sendable {
-    public enum StorageKeys {
-        public static let devicePseudonymSecret = "dconn.identity.pseudonymRootSecret.v1"
-        public static let noiseStaticPrivateKey = "dconn.identity.noiseStaticPrivateKey.v1"
-        public static let signingPrivateKey = "dconn.identity.signingPrivateKey.v1"
-        public static let metadata = "dconn.identity.metadata.v1"
+    /// Internal storage keys; inaccessible to UI/Networking targets outside `DConnIdentity`.
+    enum StorageKeys {
+        static let devicePseudonymSecret = "dconn.identity.pseudonymRootSecret.v1"
+        static let noiseStaticPrivateKey = "dconn.identity.noiseStaticPrivateKey.v1"
+        static let signingPrivateKey = "dconn.identity.signingPrivateKey.v1"
+        static let metadata = "dconn.identity.metadata.v1"
+
+        static let allKeys: [String] = [
+            devicePseudonymSecret,
+            noiseStaticPrivateKey,
+            signingPrivateKey,
+            metadata
+        ]
     }
 
     private struct RetiringPresence: Equatable, Sendable {
@@ -113,6 +121,7 @@ public final class DynamicIdentityManager: Sendable {
         var signingPrivateKey: Data
         var longTermPublic: LongTermPublicIdentity
         var metadata: PersistedIdentityMetadata
+        var persistedLastIssuedEpoch: UInt64?
         var cachedEpochIdentity: DynamicEpochIdentity?
         var retiringPresence: RetiringPresence?
         var isWiped: Bool = false
@@ -138,13 +147,16 @@ public final class DynamicIdentityManager: Sendable {
         self.secretStore = secretStore
         self.now = now
 
+        // Read metadata first without mutating storage until all secret reads succeed.
         let loadedMetadata: PersistedIdentityMetadata
+        let metadataNeedsInitialWrite: Bool
         switch secretStore.readSecret(forKey: StorageKeys.metadata) {
         case .success(let data):
             guard let decoded = try? JSONDecoder().decode(PersistedIdentityMetadata.self, from: data) else {
                 throw DynamicIdentityError.corruptedPersistedSecret
             }
             loadedMetadata = decoded
+            metadataNeedsInitialWrite = false
         case .notFound:
             let initialConfig = epochManager?.configuration ?? defaultConfiguration
             loadedMetadata = PersistedIdentityMetadata(
@@ -152,10 +164,7 @@ public final class DynamicIdentityManager: Sendable {
                 secretGeneration: 1,
                 configuration: initialConfig
             )
-            guard let encoded = try? JSONEncoder().encode(loadedMetadata),
-                  secretStore.saveSecret(encoded, forKey: StorageKeys.metadata) == .success else {
-                throw DynamicIdentityError.secretStoreWriteFailed
-            }
+            metadataNeedsInitialWrite = true
         case .temporarilyUnavailable, .accessDenied, .platformError:
             throw DynamicIdentityError.secretStoreUnavailable
         }
@@ -190,6 +199,13 @@ public final class DynamicIdentityManager: Sendable {
             generate: { Curve25519.Signing.PrivateKey().rawRepresentation }
         )
 
+        if metadataNeedsInitialWrite {
+            guard let encoded = try? JSONEncoder().encode(loadedMetadata),
+                  secretStore.saveSecret(encoded, forKey: StorageKeys.metadata) == .success else {
+                throw DynamicIdentityError.secretStoreWriteFailed
+            }
+        }
+
         let noisePriv: Curve25519.KeyAgreement.PrivateKey
         let signingPriv: Curve25519.Signing.PrivateKey
         do {
@@ -214,6 +230,7 @@ public final class DynamicIdentityManager: Sendable {
             signingPrivateKey: signingPrivData,
             longTermPublic: longTermPublic,
             metadata: loadedMetadata,
+            persistedLastIssuedEpoch: loadedMetadata.lastIssuedEpoch,
             cachedEpochIdentity: nil,
             retiringPresence: nil
         ))
@@ -233,13 +250,20 @@ public final class DynamicIdentityManager: Sendable {
         state.withLock { $0.metadata.lastIssuedEpoch }
     }
 
+    public var isWiped: Bool {
+        state.withLock { $0.isWiped }
+    }
+
     /// Registers an observer invoked on epoch rotation transitions. Returns a token for removal.
     @discardableResult
     public func addEpochTransitionObserver(
         _ handler: @escaping @Sendable (IdentityEpochTransitionEvent) -> Void
     ) -> UUID {
         let token = UUID()
-        state.withLock { $0.transitionObservers[token] = handler }
+        state.withLock { state in
+            guard !state.isWiped else { return }
+            state.transitionObservers[token] = handler
+        }
         return token
     }
 
@@ -251,9 +275,10 @@ public final class DynamicIdentityManager: Sendable {
 
     /// Returns the active `DynamicEpochIdentity` for `date` (default: current time).
     ///
-    /// Automatically rotates when `epochManager` advances into a new epoch, persists the
-    /// new `lastIssuedEpoch` in minimal metadata, places the retiring wire presence ID in a
-    /// bounded grace window (`graceWindowSeconds`), and scrubs expired retiring IDs.
+    /// Automatically rotates when `epochManager` advances into a new epoch, tracks metadata
+    /// persistence accurately (retrying if a transient Keychain write failed), retains an
+    /// immediately adjacent retiring wire presence ID within `graceWindowSeconds`, and
+    /// scrubs expired retiring IDs.
     public func currentIdentity(at date: Date? = nil) throws -> DynamicEpochIdentity {
         let evaluationDate = date ?? now()
         let snapshot = epochManager.snapshot(at: evaluationDate)
@@ -264,6 +289,7 @@ public final class DynamicIdentityManager: Sendable {
             case failure(DynamicIdentityError)
         }
 
+        let store = self.secretStore
         let outcome: Outcome = state.withLock { state in
             guard !state.isWiped else {
                 return .failure(.identityWiped)
@@ -274,7 +300,9 @@ public final class DynamicIdentityManager: Sendable {
                 state.retiringPresence = nil
             }
 
+            // Retry persisting lastIssuedEpoch if an earlier Keychain write failed transiently.
             if let cached = state.cachedEpochIdentity, cached.epoch == snapshot.epoch {
+                Self.syncPersistedEpochIfNeeded(for: cached.epoch, state: &state, store: store)
                 return .ready(cached, transition: nil, observers: [])
             }
 
@@ -301,7 +329,8 @@ public final class DynamicIdentityManager: Sendable {
 
             var transitionEvent: IdentityEpochTransitionEvent?
             if let previous = state.cachedEpochIdentity, previous.epoch != fresh.epoch {
-                if config.graceWindowSeconds > 0 {
+                // Only keep an immediately adjacent retiring ID for active-link draining.
+                if fresh.epoch == previous.epoch &+ 1, config.graceWindowSeconds > 0 {
                     state.retiringPresence = RetiringPresence(
                         presenceID: previous.networkPresenceID,
                         validUntil: evaluationDate.addingTimeInterval(config.graceWindowSeconds)
@@ -313,17 +342,15 @@ public final class DynamicIdentityManager: Sendable {
                     previousIdentity: previous,
                     currentIdentity: fresh,
                     transitionedAt: evaluationDate,
-                    didDetectClockRollback: false
+                    didDetectClockRollback: snapshot.didDetectRollback
                 )
             }
 
             state.cachedEpochIdentity = fresh
             if state.metadata.lastIssuedEpoch.map({ fresh.epoch > $0 }) ?? true {
                 state.metadata.lastIssuedEpoch = fresh.epoch
-                if let encoded = try? JSONEncoder().encode(state.metadata) {
-                    _ = secretStore.saveSecret(encoded, forKey: StorageKeys.metadata)
-                }
             }
+            Self.syncPersistedEpochIfNeeded(for: fresh.epoch, state: &state, store: store)
 
             let observers = transitionEvent != nil ? Array(state.transitionObservers.values) : []
             return .ready(fresh, transition: transitionEvent, observers: observers)
@@ -363,19 +390,22 @@ public final class DynamicIdentityManager: Sendable {
         state.withLock { $0.retiringPresence = nil }
     }
 
-    /// Updates the epoch rotation configuration and persists it in minimal metadata.
+    /// Updates the epoch rotation configuration and persists it atomically.
     public func updateRotationConfiguration(_ newConfiguration: EpochConfiguration) throws {
-        epochManager.updateConfiguration(newConfiguration)
-        let saved: Bool = state.withLock { state in
-            guard !state.isWiped else { return false }
-            state.metadata.configuration = newConfiguration
+        let store = self.secretStore
+        let epochMgr = self.epochManager
+        try state.withLock { state in
+            guard !state.isWiped else { throw DynamicIdentityError.identityWiped }
+            var candidateMetadata = state.metadata
+            candidateMetadata.configuration = newConfiguration
+            guard let encoded = try? JSONEncoder().encode(candidateMetadata),
+                  store.saveSecret(encoded, forKey: StorageKeys.metadata) == .success else {
+                throw DynamicIdentityError.secretStoreWriteFailed
+            }
+            state.metadata = candidateMetadata
             state.cachedEpochIdentity = nil
             state.retiringPresence = nil
-            guard let encoded = try? JSONEncoder().encode(state.metadata) else { return false }
-            return secretStore.saveSecret(encoded, forKey: StorageKeys.metadata) == .success
-        }
-        if !saved {
-            throw DynamicIdentityError.secretStoreWriteFailed
+            epochMgr.updateConfiguration(newConfiguration)
         }
     }
 
@@ -393,10 +423,11 @@ public final class DynamicIdentityManager: Sendable {
         let evaluationDate = date ?? now()
         let active = try currentIdentity(at: evaluationDate)
 
-        let (signingPrivData, longTermPub): (Data, LongTermPublicIdentity) = try state.withLock { state in
+        var (signingPrivData, longTermPub): (Data, LongTermPublicIdentity) = try state.withLock { state in
             guard !state.isWiped else { throw DynamicIdentityError.identityWiped }
-            return (state.signingPrivateKey, state.longTermPublic)
+            return (Data(state.signingPrivateKey), state.longTermPublic)
         }
+        defer { IdentityDerivationService.zeroBytes(&signingPrivData) }
 
         let signingKey: Curve25519.Signing.PrivateKey
         do {
@@ -427,10 +458,11 @@ public final class DynamicIdentityManager: Sendable {
 
     /// Computes a symmetric 32-byte pairwise recognition key `K_AB` with a peer's X25519 public key.
     public func derivePairwiseRecognitionKey(forPeerNoiseStaticPublicKey peerPublicKey: Data) throws -> Data {
-        let localPriv: Data = try state.withLock { state in
+        var localPriv: Data = try state.withLock { state in
             guard !state.isWiped else { throw DynamicIdentityError.identityWiped }
-            return state.noiseStaticPrivateKey
+            return Data(state.noiseStaticPrivateKey)
         }
+        defer { IdentityDerivationService.zeroBytes(&localPriv) }
         return try IdentityDerivationService.derivePairwiseRecognitionKey(
             localNoiseStaticPrivateKey: localPriv,
             remoteNoiseStaticPublicKey: peerPublicKey
@@ -439,47 +471,85 @@ public final class DynamicIdentityManager: Sendable {
 
     // MARK: - Root Secret Re-Keying & Panic Wipe
 
-    /// Rotates the protected device pseudonym root secret `Ki` in-place (e.g., manual
-    /// unlinkability reset), preserving long-term keys while immediately discarding old pseudonyms.
+    /// Atomically rotates the protected device pseudonym root secret `Ki`, preserving
+    /// long-term keys while immediately invalidating cached and retiring pseudonyms.
     public func rotateDeviceRootSecret(at date: Date? = nil) throws {
         let evaluationDate = date ?? now()
-        let freshSecret = IdentityDerivationService.secureRandomBytes(DConnIdentityConstants.deviceSecretByteCount)
-        guard secretStore.saveSecret(freshSecret, forKey: StorageKeys.devicePseudonymSecret) == .success else {
-            throw DynamicIdentityError.secretStoreWriteFailed
-        }
+        let store = self.secretStore
 
         try state.withLock { state in
             guard !state.isWiped else { throw DynamicIdentityError.identityWiped }
-            zeroOut(&state.deviceSecret)
-            state.deviceSecret = freshSecret
+
+            var freshSecret = IdentityDerivationService.secureRandomBytes(DConnIdentityConstants.deviceSecretByteCount)
+            defer { IdentityDerivationService.zeroBytes(&freshSecret) }
+
+            var nextMetadata = state.metadata
+            nextMetadata.secretGeneration &+= 1
+            guard let encodedMetadata = try? JSONEncoder().encode(nextMetadata) else {
+                throw DynamicIdentityError.secretStoreWriteFailed
+            }
+            guard store.saveSecret(freshSecret, forKey: StorageKeys.devicePseudonymSecret) == .success else {
+                throw DynamicIdentityError.secretStoreWriteFailed
+            }
+            // Persist incremented generation; roll back secret if metadata write fails.
+            guard store.saveSecret(encodedMetadata, forKey: StorageKeys.metadata) == .success else {
+                _ = store.saveSecret(state.deviceSecret, forKey: StorageKeys.devicePseudonymSecret)
+                throw DynamicIdentityError.secretStoreWriteFailed
+            }
+
+            IdentityDerivationService.zeroBytes(&state.deviceSecret)
+            state.deviceSecret = Data(freshSecret)
+            state.metadata = nextMetadata
             state.cachedEpochIdentity = nil
             state.retiringPresence = nil
-            state.metadata.secretGeneration &+= 1
-            if let encoded = try? JSONEncoder().encode(state.metadata) {
-                _ = secretStore.saveSecret(encoded, forKey: StorageKeys.metadata)
-            }
         }
         _ = try currentIdentity(at: evaluationDate)
     }
 
     /// Irreversibly scrubs all identity secrets from memory and protected storage (panic wipe).
+    /// Returns `true` only if every individual key deletion and bulk store deletion succeeded.
     @discardableResult
     public func wipeAllIdentityMaterial() -> Bool {
-        let deleted = secretStore.deleteAllSecrets()
+        var allDeleted = true
+        for key in StorageKeys.allKeys {
+            if !secretStore.deleteSecret(forKey: key) {
+                allDeleted = false
+            }
+        }
+        if !secretStore.deleteAllSecrets() {
+            allDeleted = false
+        }
+
         state.withLock { state in
-            zeroOut(&state.deviceSecret)
-            zeroOut(&state.noiseStaticPrivateKey)
-            zeroOut(&state.signingPrivateKey)
+            IdentityDerivationService.zeroBytes(&state.deviceSecret)
+            IdentityDerivationService.zeroBytes(&state.noiseStaticPrivateKey)
+            IdentityDerivationService.zeroBytes(&state.signingPrivateKey)
             state.cachedEpochIdentity = nil
             state.retiringPresence = nil
+            state.persistedLastIssuedEpoch = nil
             state.metadata = PersistedIdentityMetadata()
+            state.transitionObservers.removeAll()
             state.isWiped = true
         }
         epochManager.restoreHighestIssuedEpoch(nil)
-        return deleted
+        return allDeleted
     }
 
     // MARK: - Private Helpers
+
+    private static func syncPersistedEpochIfNeeded(
+        for activeEpoch: UInt64,
+        state: inout State,
+        store: any IdentitySecretStoring
+    ) {
+        let needsSync = state.persistedLastIssuedEpoch.map { activeEpoch > $0 } ?? true
+        guard needsSync else { return }
+        guard let encoded = try? JSONEncoder().encode(state.metadata),
+              store.saveSecret(encoded, forKey: StorageKeys.metadata) == .success else {
+            return
+        }
+        state.persistedLastIssuedEpoch = state.metadata.lastIssuedEpoch
+    }
 
     private static func loadOrProvisionSecret(
         key: String,
@@ -503,12 +573,5 @@ public final class DynamicIdentityManager: Sendable {
         case .temporarilyUnavailable, .accessDenied, .platformError:
             throw DynamicIdentityError.secretStoreUnavailable
         }
-    }
-
-    private func zeroOut(_ data: inout Data) {
-        if !data.isEmpty {
-            data.resetBytes(in: data.startIndex..<data.endIndex)
-        }
-        data = Data()
     }
 }

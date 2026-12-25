@@ -78,13 +78,12 @@ let package = Package(
             ],
             path: "DConn/Messaging"
         ),
-        // Layer 1 (Presentation): SwiftUI Views
+        // Layer 1 (Presentation): SwiftUI Views — isolated from BLE/Networking internals
         .target(
             name: "DConnUI",
             dependencies: [
                 "DConnIdentity",
                 "DConnPrivacy",
-                "DConnNetworking",
                 "DConnMessaging"
             ],
             path: "DConn/UI"

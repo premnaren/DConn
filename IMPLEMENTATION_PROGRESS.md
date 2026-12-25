@@ -1,7 +1,7 @@
 # DConn Implementation Progress
 
 **Last Updated:** December 25, 2026  
-**Active Phase:** Phase 0 (Complete on Source/Design; macOS Build Pending) + Isolated Dynamic Identity Foundation (Phase 4A/4B Pre-BLE Core Implemented)
+**Active Phase:** `PHASE 0 — AWAITING MACOS VALIDATION` (Stages A–G Source, Audits, Fixes, Docs, and 47-Test Suite Complete; Blocked Only on macOS/Xcode Execution)
 
 ---
 
@@ -9,15 +9,48 @@
 
 | Phase | Scope | Status | Verification Notes |
 |---|---|---|---|
-| **Phase 0 — Analysis & Foundation** | Workspace inspection, BitChat reuse audit, `bitchat-reference` branch preservation, 6-layer SwiftPM `Package.swift`, documentation suite | **Complete (Source & Docs)**; Baseline Xcode build blocked on Windows host | BitChat commit `18cfe41e06418dd5aec1818c29a17c765a8dd5de` preserved on `bitchat-reference`. All 9 core docs created. |
-| **Phase 4A/4B (Isolated Pre-BLE Core)** | `EpochManager`, `IdentityDerivationService`, `IdentitySecretStore`, `DynamicIdentityManager`, `IdentityTransitionManager`, `PeerAuthenticationManager`, `Tests/DConnIdentityTests/` | **Implemented (Isolated)**; Swift test execution pending macOS | Crypto vectors verified independently via Python; awaiting macOS `swift test` run & design review before BLE wiring. |
-| **Phase 1 — Real BLE Communication** | CoreBluetooth integration (`BLELinkLayer`, `BLERadioController`), permissions, 2-device packet exchange | **Not Started** | Requires macOS/Xcode + 2 physical iPhones. |
+| **Phase 0 — Stages A–F (Audit, Fixes & Test Completion)** | Repository audit (`CURRENT_IMPLEMENTATION_AUDIT.md`), architecture decoupling (`Package.swift`, `DConnUI`), Stage C/D/E security audits (`SECURITY_AUDIT_IDENTITY.md`, `IDENTITY_TRANSITION_AUDIT.md`), defect remediations across all `DConnIdentity` files, and Stage F 47-test expansion | **Implemented & Cross-Checked in Python** (`PHASE 0 — AWAITING MACOS VALIDATION`) | BitChat commit `18cfe41e06418dd5aec1818c29a17c765a8dd5de` preserved unmodified on `bitchat-reference` (`7886b55`). Cryptographic reference vectors and codebase hygiene verified on Windows via Python; `swift build`/`swift test` queued for macOS/Xcode. |
+| **Phase 4A/4B (Isolated Pre-BLE Core)** | `EpochManager`, `IdentityDerivationService`, `IdentitySecretStore`, `DynamicIdentityManager`, `IdentityTransitionManager`, `PeerAuthenticationManager`, `Tests/DConnIdentityTests/` (47 `@Test` functions) | **Implemented & Remediated**; Swift runtime execution blocked on Windows | All Stage C–E findings resolved; requires macOS `swift test --filter DConnIdentityTests` pass before Phase 4 BLE wiring. |
+| **Phase 1 — Real BLE Communication** | CoreBluetooth integration (`BLELinkLayer`, `BLERadioController`, `BLEConnectionScheduler`), DConn GATT UUIDs, 2-iPhone packet exchange | **Prepared (`Gated on Phase 0 Closure`)** | Plan recorded below & in `BITCHAT_REUSE_MAP.md` / `DCONN_PROTOCOL.md`; do not start before macOS Phase 0 validation passes. |
 | **Phase 2 — Multi-Hop Mesh** | `BLEMeshEngine`, TTL handling, duplicate suppression, fragmentation (`BLEFragmentHandler`) | **Not Started** | Follows Phase 1. |
 | **Phase 3 — Dual Messaging Modes** | Mode A (Public Mesh + GCS Sync) & Mode B (Private P2P over Noise `XX`) | **Not Started** | Follows Phase 2. |
-| **Phase 4 (BLE Integration)** | Wire `DConnIdentity` into `BLEMeshEngine`, `NoiseSessionManager`, `MessageOutboxStore` | **Gated on Identity Design Review** | Do not wire into BLE until `DYNAMIC_IDENTITY_SPEC.md` is reviewed and macOS unit suite passes. |
+| **Phase 4 (BLE Integration)** | Wire `DConnIdentity` into `BLEMeshEngine`, `NoiseSessionManager`, `MessageOutboxStore`; retain `NoiseSession.handshakeHash` | **Gated on Identity Design & Phase 3** | Requires retaining `handshakeHash` in ported `NoiseSession.swift` (`IDENTITY_TRANSITION_AUDIT.md` D-03). |
 | **Phase 5 — Restricted Announcements & Metadata Privacy** | `RestrictedAnnouncementPolicy`, padding expansion, origin TTL randomization | **Not Started** | Follows Phase 4 BLE integration. |
 | **Phase 6 — Passive Observer Evaluation** | Real-world packet/timing/topology evaluation & comparison with Python simulation | **Not Started** | Follows Phase 5. |
 | **Phase 7 — Application Productization** | Full DConn SwiftUI screens, local encrypted persistence, battery/lifecycle hardening | **Not Started** | Follows Phase 6. |
+
+---
+
+## Stage G — Phase 0 Closure Gate
+
+| Gate Criterion | Code / Doc Status | Runtime Execution Status |
+|---|---|---|
+| Architecture & 6-layer / 7-target boundaries consistent (`DConnUI` decoupled from `DConnNetworking`, zero BitChat branding in `DConn/`) | **Verified** (`ARCHITECTURE.md`, `DECISIONS.md` ADR-008) | macOS `swift build` pending (`BLOCKED BY ENVIRONMENT`) |
+| Identity derivation & reference vectors (`ID(i,e)`, `wireID`, challenge context, 124B preimage, `K_AB`, directional tags) | **Verified in Python** (`DYNAMIC_IDENTITY_SPEC.md`, `TESTING.md`) | `IdentityDerivationTests` Swift execution pending macOS |
+| Key storage & Keychain wipe behavior audited & remediated | **Remediated** (`SECURITY_AUDIT_IDENTITY.md` C-03, C-04, C-05) | Hardware `SecItem*` execution pending macOS/iOS |
+| Epoch bounds, validating `Codable` decoder, monotonic & rollback tracking | **Remediated** (`C-01`, `C-02`) | `EpochManagerTests` & `DynamicIdentityManagerTests` pending macOS |
+| Transition proof session binding, replay protection, single retiring alias, collision & pin safety | **Remediated** (`IDENTITY_TRANSITION_AUDIT.md` D-01..D-04) | `IdentityTransitionManagerTests` pending macOS |
+| Pairwise recognition (`>8` fair epoch-seeded permutation, self-peer rejection, hint/auth separation) | **Remediated** (`DYNAMIC_IDENTITY_SPEC.md` §3.4) | `PeerAuthenticationManagerTests` pending macOS |
+| Documentation aligned across all 9+ core specs & audits | **Verified** | Complete |
+
+### Unresolved Issues & Environment Blockers by Severity
+
+- **CRITICAL (Code):** None.
+- **HIGH (Code):** None remaining in `DConnIdentity` (C-01, C-02, D-01 fixed).
+- **HIGH (`BLOCKED BY ENVIRONMENT`):** `swift build`, `swift test --filter DConnIdentityTests`, upstream `bitchat-reference` baseline execution, and hardware `KeychainIdentitySecretStore` testing cannot run on Windows and require macOS + Xcode 16+ / Swift 6 (plus physical iPhones for Phases 1–3).
+- **MEDIUM (Deferred to Phase 3/4 Integration):** Ported `NoiseSession` must capture and expose `handshakeHash` rather than discarding it as `_` (`IDENTITY_TRANSITION_AUDIT.md` §3).
+- **LOW / INFORMATIONAL:** Swift `Data` Copy-on-Write transient heap buffers (`C-04` residual consideration); within-epoch `wireID` linkability & BLE radio RPA rotation independence deferred to Phases 5–6 (`DYNAMIC_IDENTITY_SPEC.md` §6).
+
+---
+
+## Stage H — Phase 1 BLE Preparation Plan (Next After macOS Gate Passes)
+
+1. Execute macOS Phase 0 validation gate (`swift test` on `bitchat-reference` worktree + `swift build` and `swift test --filter DConnIdentityTests` on `main`).
+2. Inspect and selectively adapt only Phase 1 upstream components from `bitchat-reference` into `DConnNetworking` (`BITCHAT_REUSE_MAP.md`):
+   - Logging / binary foundations (`BitLogger` / minimal binary framing, without BitChat identifiers)
+   - Minimal `BLELinkLayer`, `BLERadioController`, and `BLEConnectionScheduler` configured strictly with DConn GATT UUIDs (`D8C0AA01-...` / `D8C0AA02-...`)
+   - Exclusions preserved: zero Nostr, Tor/Arti, Cashu, Push Gateway, or multi-hop gossip routing in Phase 1.
+3. Verify two-iPhone discovery, connection lifecycle, and valid DConn packet exchange without internet or permanent identity emission.
 
 ---
 

@@ -16,44 +16,47 @@
 
 ---
 
-## 2. Implemented Isolated Identity Test Matrix (`Tests/DConnIdentityTests/`)
+## 2. Implemented Isolated Identity Test Matrix (`Tests/DConnIdentityTests/` — 47 `@Test` Functions)
 
-### `EpochManagerTests.swift`
-- Quantization at Unix epoch boundaries (`3599.9s -> 0`, `3600s -> 1`, `60s` interval).
-- Exact 8-byte big-endian `E8` encoding/decoding (`0000000000000064` for epoch `100`).
-- Boundary `±1` window calculation (`[99, 100, 101]` and non-underflow `[0, 1]` at epoch `0`).
-- Configuration bounds validation (`<1s`, `>86400s`, negative grace rejected; excessive grace clamped to `interval / 2`).
-- Monotonic clock rollback detection (`wallClock < highestIssuedEpoch` clamps effective epoch).
+### `EpochManagerTests.swift` (11 `@Test` functions)
+- Quantization at Unix epoch boundaries (`3599.9s -> 0`, `3600s -> 1`, `60s` interval) and non-zero `originTimestampSeconds` pre-origin clamp to `0`.
+- Exact 8-byte big-endian `E8` encoding/decoding (`0000000000000064` for epoch `100`, `0x0102030405060708`).
+- Boundary `±1` window calculation (`[99, 100, 101]` and non-underflow `[0, 1]` at epoch `0`) and `UInt64.max` clamp without candidate range overflow.
+- Configuration bounds validation (`<1s`, `>86400s`, `NaN`/`Infinity`, negative grace, `boundaryToleranceEpochs > 12` rejected; excessive grace clamped to `interval / 2`) and custom `Codable` `DecodingError.dataCorrupted` rejection of tampered JSON configs.
+- Monotonic rollback floor detection, non-monotonic rollback reporting (`didDetectRollback == true`), forward-jump recovery, floor restoration, and 8-worker `withThrowingTaskGroup` concurrency safety.
 
-### `IdentityDerivationTests.swift`
+### `IdentityDerivationTests.swift` (9 `@Test` functions)
 - **Python Reference Vectors Verified Byte-for-Byte:**
   - `Ki = 01..20`, `epoch = 0`: `ID = 97f2744899ac647352bd44f14bfdef26`, `wire = a61dc2dcf366b869`.
+  - `Ki = 01..20`, `epoch = 1`: `ID = ea122fe2d25d32b34e832364ee8a5b85`, `wire = 257d823cf862380b`.
   - `Ki = 01..20`, `epoch = 100`: `ID = d4f754516c1f52483e76fc54620dfdc1`, `wire = 936b4ca8fea137db`.
   - `Ki = 01..20`, `epoch = 101`: `ID = 18afb324d296af000756ee245edefec0`, `wire = f44191f70ab031e2`.
+  - `Ki = 01..20`, `epoch = 495555`: `ID = 5c4bf15299d395150e471bd9e34ce429`, `wire = 672efd0a85c7f5b0`.
+  - `Ki = 01..20`, `epoch = 4294967303` (`2^32 + 7`): `ID = 66d978d460cc1812c9591ded97978871`, `wire = c1b201e9b1eb1c6f`.
   - `Ki = A0..BF`, `epoch = 100`: `ID = c33bcd8c455ae5d969ee07c8adc131ae`, `wire = 2dfdb8da3423add8`.
+  - `challengeBindingContext` (`verifierPub = 0x12*32`, `nonce = 0x34*16`): `f94774386f5ca4a68e77b9c59654599064f2c2bd3cd0ba0a11c8748d15bbafba`.
+  - `canonicalTransitionBindingMessage` SHA-256 (124 B, `epoch = 100`, `pubA = 0x0A*32`): `ddfde5fafdbdeddc1d09c99ae6b0d8861b1ca9569d9da346651b09b11a3f7dea`.
   - `shared = 0x42*32`: `K_AB = 5835f9af5f3124f56735f85b50a05607f8a9f2f7aafbea569d7699ea6db4eaf1`, `tag_AB = 2acb0a12c53facc4`, `tag_BA = 3f02d74cf5ad586e`.
-- Determinism within epoch; distinctness across epochs, devices, and domain labels.
-- X25519 low-order RFC 7748 point rejection and symmetry verification.
-- Directional recognition tag verification, wire-ID binding against tag transplantation, and fixed 64-byte block sizing.
+- Determinism within epoch; distinctness across epochs, devices, and domain labels; negative validation of lengths/nonces/domain constants/hex parsing.
+- Complete 15-point RFC 7748 Curve25519 low-order rejection (plus Ed25519 zero/length rejection), 25-pair randomized X25519 key symmetry & 8-tag block checks, and constant-time comparison primitives.
 
-### `DynamicIdentityManagerTests.swift`
+### `DynamicIdentityManagerTests.swift` (10 `@Test` functions)
 - Independent provisioning of `Ki`, Curve25519 static key, Ed25519 signing key, and minimal metadata (only 4 stored keys; zero pseudonym history persisted).
-- Restart recovery within an epoch (identical `ID(i, e)` and `wireID`) and across an epoch boundary (fresh `ID(i, e+1)` while preserving long-term fingerprint).
-- Grace-window retention and automatic post-grace eviction (`acceptedLocalPresenceIDs`).
-- Fail-closed behavior on `.temporarilyUnavailable` secret store (never overwrites existing secrets).
-- Persisted `lastIssuedEpoch` rollback floor across restarts.
-- `rotateDeviceRootSecret()` and `wipeAllIdentityMaterial()` full scrub checks.
+- Restart recovery within an epoch, cross-epoch relaunch, grace-window expiry, and multi-epoch jump clearing stale retiring IDs.
+- Fail-closed rejection on `.temporarilyUnavailable`, `.accessDenied`, `.platformError`, corrupted key lengths, corrupt JSON, tampered `EpochConfiguration`, and initial metadata write failure.
+- Transient metadata write failure retry preserving rollback floor on restart; accurate `didDetectClockRollback` event propagation.
+- Atomic re-key rollback when metadata persistence fails, partial wipe failure reporting (`false`) without post-wipe secret resurrection, and 6-worker `withThrowingTaskGroup` RAM/Keychain `Ki` consistency.
 
-### `IdentityTransitionManagerTests.swift`
-- Cross-epoch active session continuity (`epoch 1 -> epoch 2`) preserving peer fingerprint and grace alias resolution.
-- Exact replay rejection (`replayedProof`) and backward epoch replay rejection (`replayedOrStaleEpoch`).
-- Forged signature (`invalidSignature`), static-key transplant (`staticKeyMismatch`), wrong session context (`bindingContextMismatch`), out-of-window epoch (`epochOutOfWindow`), and signing-key swap (`signingKeyMismatch`) rejections.
-- 193-byte binary codec roundtrip and truncation rejection.
+### `IdentityTransitionManagerTests.swift` (10 `@Test` functions)
+- Cross-epoch active session continuity (`epoch 1 -> epoch 2`), grace alias expiry, rapid 3-epoch transition evicting older `e=1` retiring alias, and multi-epoch jump omitting retiring alias.
+- Same-epoch reconnect on a fresh Noise session context (`ctx2 != ctx1`), conflicting same-epoch identity rejection, exact replay (`replayedProof`), and backward epoch replay (`replayedOrStaleEpoch`).
+- Forged signature, static-key transplant, wrong session context, out-of-window epoch, pre-pinned `signingPublicKey` overwrite rejection, `wirePresenceID` collision rejection, malformed wire/weak key rejection, `removePeer`, 193-byte binary codec + version check, and 8-peer `withThrowingTaskGroup` concurrent verification.
 
-### `PeerAuthenticationManagerTests.swift`
+### `PeerAuthenticationManagerTests.swift` (7 `@Test` functions)
 - Two-device mutual recognition across epoch rotations via 64-byte shuffled tag blocks containing zero permanent public keys.
-- Strict `.recognizedHint` trust ceiling on tag match alone.
-- Suppression of one-directional peers and deterministic slot rotation when `> 8` mutual peers exist.
+- Strict `.recognizedHint` trust ceiling and isolation from `lastAuthenticatedWirePresenceID` / `lastAuthenticatedEpoch`.
+- Self-registration rejection (`cannotRegisterSelf`) and invalid key denials.
+- Suppression of one-directional peers, epoch-seeded fair permutation across `N = 10, 12, 17, 20` mutual peers (verifying `ceil(N/8)` coverage, exact uniform selection frequency over `N` cycles, and cross-epoch reordering), malformed/stale/removed-peer checks, and 10-peer concurrent matching & promotion.
 
 ---
 

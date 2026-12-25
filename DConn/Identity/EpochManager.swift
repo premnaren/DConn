@@ -14,6 +14,7 @@ import Synchronization
 public enum EpochConfigurationError: Error, Equatable, Sendable {
     case invalidRotationInterval
     case invalidGraceWindow
+    case invalidBoundaryTolerance
 }
 
 /// Lifecycle rules governing epoch duration and boundary overlap across devices.
@@ -24,6 +25,9 @@ public struct EpochConfiguration: Equatable, Hashable, Codable, Sendable {
     public static let recommendedMinimumIntervalSeconds: TimeInterval = 60.0
     /// Maximum rotation interval permitted (24 hours).
     public static let maximumIntervalSeconds: TimeInterval = 86_400.0
+    /// Maximum permitted adjacent boundary skew tolerance (`±12` epochs) to prevent
+    /// unbounded historical epoch acceptance and OOM allocation on `candidateEpochs`.
+    public static let maximumBoundaryToleranceEpochs: UInt64 = 12
 
     /// Length of a single epoch in seconds.
     public let rotationIntervalSeconds: TimeInterval
@@ -37,6 +41,14 @@ public struct EpochConfiguration: Equatable, Hashable, Codable, Sendable {
     /// When true, local wall-clock rollbacks never re-emit a previously superseded epoch.
     public let enforceMonotonicEpoch: Bool
 
+    private enum CodingKeys: String, CodingKey {
+        case rotationIntervalSeconds
+        case originTimestampSeconds
+        case boundaryToleranceEpochs
+        case graceWindowSeconds
+        case enforceMonotonicEpoch
+    }
+
     /// High-privacy profile: 15-minute epochs, 45-second local drain grace window.
     public static let highPrivacy = EpochConfiguration(
         validatedRotationIntervalSeconds: 900,
@@ -46,7 +58,7 @@ public struct EpochConfiguration: Equatable, Hashable, Codable, Sendable {
         enforceMonotonicEpoch: true
     )
 
-    /// Balanced default profile: 1-hour epochs (matching BitChat & DConn baseline), 60s grace window.
+    /// Balanced default profile: 1-hour epochs, 60s grace window.
     public static let balanced = EpochConfiguration(
         validatedRotationIntervalSeconds: 3600,
         originTimestampSeconds: 0,
@@ -95,6 +107,9 @@ public struct EpochConfiguration: Equatable, Hashable, Codable, Sendable {
               graceWindowSeconds >= 0 else {
             throw EpochConfigurationError.invalidGraceWindow
         }
+        guard boundaryToleranceEpochs <= Self.maximumBoundaryToleranceEpochs else {
+            throw EpochConfigurationError.invalidBoundaryTolerance
+        }
 
         let clampedGrace = min(graceWindowSeconds, rotationIntervalSeconds / 2.0)
         self.init(
@@ -104,6 +119,34 @@ public struct EpochConfiguration: Equatable, Hashable, Codable, Sendable {
             graceWindowSeconds: clampedGrace,
             enforceMonotonicEpoch: enforceMonotonicEpoch
         )
+    }
+
+    /// Validating `Decodable` conformance so tampered/corrupt persisted metadata
+    /// can never bypass constructor invariants (e.g., division-by-zero or unbounded windows).
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let rotationIntervalSeconds = try container.decode(TimeInterval.self, forKey: .rotationIntervalSeconds)
+        let originTimestampSeconds = try container.decodeIfPresent(TimeInterval.self, forKey: .originTimestampSeconds) ?? 0
+        let boundaryToleranceEpochs = try container.decodeIfPresent(UInt64.self, forKey: .boundaryToleranceEpochs) ?? 1
+        let graceWindowSeconds = try container.decodeIfPresent(TimeInterval.self, forKey: .graceWindowSeconds) ?? 60
+        let enforceMonotonicEpoch = try container.decodeIfPresent(Bool.self, forKey: .enforceMonotonicEpoch) ?? true
+
+        do {
+            try self.init(
+                rotationIntervalSeconds: rotationIntervalSeconds,
+                originTimestampSeconds: originTimestampSeconds,
+                boundaryToleranceEpochs: boundaryToleranceEpochs,
+                graceWindowSeconds: graceWindowSeconds,
+                enforceMonotonicEpoch: enforceMonotonicEpoch
+            )
+        } catch {
+            throw DecodingError.dataCorrupted(
+                DecodingError.Context(
+                    codingPath: container.codingPath,
+                    debugDescription: "Invalid persisted EpochConfiguration: \(error)"
+                )
+            )
+        }
     }
 }
 
@@ -116,6 +159,7 @@ public struct EpochSnapshot: Equatable, Hashable, Sendable {
     public let windowEnd: Date
     public let remainingSeconds: TimeInterval
     public let isInGraceOverlap: Bool
+    public let didDetectRollback: Bool
 
     public init(
         epoch: UInt64,
@@ -123,7 +167,8 @@ public struct EpochSnapshot: Equatable, Hashable, Sendable {
         windowStart: Date,
         windowEnd: Date,
         remainingSeconds: TimeInterval,
-        isInGraceOverlap: Bool
+        isInGraceOverlap: Bool,
+        didDetectRollback: Bool = false
     ) {
         self.epoch = epoch
         self.epochBytesBE = epochBytesBE
@@ -131,6 +176,7 @@ public struct EpochSnapshot: Equatable, Hashable, Sendable {
         self.windowEnd = windowEnd
         self.remainingSeconds = remainingSeconds
         self.isInGraceOverlap = isInGraceOverlap
+        self.didDetectRollback = didDetectRollback
     }
 }
 
@@ -197,13 +243,14 @@ public final class EpochManager: Sendable {
         }
     }
 
-    /// Returns the inclusive candidate epoch range `[max(0, e - tol) ... e + tol]`.
+    /// Returns the inclusive candidate epoch range `[max(0, e - tol) ... e + tol]`,
+    /// clamping `tol` defensively to `maximumBoundaryToleranceEpochs`.
     public static func candidateEpochRange(
         around date: Date,
         configuration: EpochConfiguration
     ) -> ClosedRange<UInt64> {
         let center = epoch(at: date, configuration: configuration)
-        let tol = configuration.boundaryToleranceEpochs
+        let tol = min(configuration.boundaryToleranceEpochs, EpochConfiguration.maximumBoundaryToleranceEpochs)
         let low = center > tol ? center - tol : 0
         let high = center <= UInt64.max - tol ? center + tol : UInt64.max
         return low...high
@@ -294,8 +341,24 @@ public final class EpochManager: Sendable {
 
     /// Returns a complete epoch snapshot (index, E8 bytes, window bounds, grace overlap).
     public func snapshot(at date: Date = Date()) -> EpochSnapshot {
-        let config = state.withLock { $0.configuration }
-        let observation = observeClockEpoch(at: date)
+        let (config, observation): (EpochConfiguration, EpochClockObservation) = state.withLock { state in
+            let cfg = state.configuration
+            let wallClock = Self.epoch(at: date, configuration: cfg)
+            let previous = state.highestIssuedEpoch
+            let rollback = previous.map { wallClock < $0 } ?? false
+            let effective: UInt64
+            if cfg.enforceMonotonicEpoch, let previous {
+                effective = max(wallClock, previous)
+            } else {
+                effective = wallClock
+            }
+            state.highestIssuedEpoch = previous.map { max($0, effective) } ?? effective
+            return (cfg, EpochClockObservation(
+                wallClockEpoch: wallClock,
+                effectiveEpoch: effective,
+                didDetectRollback: rollback
+            ))
+        }
         let activeEpoch = observation.effectiveEpoch
         let startSeconds = config.originTimestampSeconds + Double(activeEpoch) * config.rotationIntervalSeconds
         let endSeconds = startSeconds + config.rotationIntervalSeconds
@@ -303,7 +366,10 @@ public final class EpochManager: Sendable {
         let windowEnd = Date(timeIntervalSince1970: endSeconds)
         let elapsedInWindow = max(0.0, date.timeIntervalSince(windowStart))
         let remaining = max(0.0, windowEnd.timeIntervalSince(date))
-        let inGrace = activeEpoch > 0 && config.graceWindowSeconds > 0 && elapsedInWindow < config.graceWindowSeconds
+        let inGrace = activeEpoch > 0
+            && !observation.didDetectRollback
+            && config.graceWindowSeconds > 0
+            && elapsedInWindow < config.graceWindowSeconds
 
         return EpochSnapshot(
             epoch: activeEpoch,
@@ -311,7 +377,8 @@ public final class EpochManager: Sendable {
             windowStart: windowStart,
             windowEnd: windowEnd,
             remainingSeconds: remaining,
-            isInGraceOverlap: inGrace
+            isInGraceOverlap: inGrace,
+            didDetectRollback: observation.didDetectRollback
         )
     }
 

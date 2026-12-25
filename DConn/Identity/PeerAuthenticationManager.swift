@@ -7,8 +7,14 @@
 // in restricted BLE announcements.
 //
 
+import CryptoKit
 import Foundation
 import Synchronization
+
+/// Errors surfaced during peer credential registration.
+public enum PeerAuthenticationError: Error, Equatable, Sendable {
+    case cannotRegisterSelf
+}
 
 /// Trust progression for a discovered or known peer.
 /// Pairwise recognition tags advance a peer only to `.recognizedHint` (never sufficient
@@ -42,7 +48,10 @@ public struct TrustedPeerCredential: Equatable, Sendable {
     public let pairwiseRecognitionKey: Data
     public let isMutualTrust: Bool
     public let trustTier: PeerTrustTier
-    public let lastObservedWirePresenceID: NetworkPresenceID?
+    /// Last wire presence ID seen via unauthenticated recognition hint ONLY.
+    public let lastHintedWirePresenceID: NetworkPresenceID?
+    /// Last wire presence ID verified inside an authenticated Noise session.
+    public let lastAuthenticatedWirePresenceID: NetworkPresenceID?
     public let lastAuthenticatedEpoch: UInt64?
 }
 
@@ -55,7 +64,7 @@ public struct RecognitionHintMatch: Equatable, Sendable {
 }
 
 /// Coordinates pairwise recognition secrets, constant-time recognition tag verification,
-/// slot rotation across >8 mutual peers, and local peer trust state.
+/// epoch-seeded fair slot rotation across >8 mutual peers, and local peer trust state.
 public final class PeerAuthenticationManager: Sendable {
     private struct State: Sendable {
         var credentialsByFingerprint: [IdentityFingerprint: TrustedPeerCredential] = [:]
@@ -82,9 +91,21 @@ public final class PeerAuthenticationManager: Sendable {
         isMutualTrust: Bool,
         trustTier: PeerTrustTier = .sessionAuthenticated
     ) throws -> TrustedPeerCredential {
+        let localPriv: Curve25519.KeyAgreement.PrivateKey
+        do {
+            localPriv = try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: Data(localNoiseStaticPrivateKey))
+        } catch {
+            throw IdentityDerivationError.invalidPrivateKey
+        }
         let fingerprint = try IdentityDerivationService.deriveFingerprint(
             noiseStaticPublicKey: peerNoiseStaticPublicKey
         )
+        if IdentityDerivationService.constantTimeEquals(
+            localPriv.publicKey.rawRepresentation,
+            Data(peerNoiseStaticPublicKey)
+        ) {
+            throw PeerAuthenticationError.cannotRegisterSelf
+        }
         if let peerSigningPublicKey {
             _ = try IdentityDerivationService.validateEd25519PublicKey(peerSigningPublicKey)
         }
@@ -103,7 +124,8 @@ public final class PeerAuthenticationManager: Sendable {
                 pairwiseRecognitionKey: recognitionKey,
                 isMutualTrust: isMutualTrust,
                 trustTier: resolvedTier,
-                lastObservedWirePresenceID: existing?.lastObservedWirePresenceID,
+                lastHintedWirePresenceID: existing?.lastHintedWirePresenceID,
+                lastAuthenticatedWirePresenceID: existing?.lastAuthenticatedWirePresenceID,
                 lastAuthenticatedEpoch: existing?.lastAuthenticatedEpoch
             )
             state.credentialsByFingerprint[fingerprint] = credential
@@ -116,28 +138,44 @@ public final class PeerAuthenticationManager: Sendable {
     }
 
     public func removePeer(fingerprint: IdentityFingerprint) {
-        state.withLock { _ = $0.credentialsByFingerprint.removeValue(forKey: fingerprint) }
+        state.withLock { state in
+            if let existing = state.credentialsByFingerprint.removeValue(forKey: fingerprint) {
+                var keyCopy = existing.pairwiseRecognitionKey
+                IdentityDerivationService.zeroBytes(&keyCopy)
+            }
+        }
     }
 
     /// Selects up to `DConnIdentityConstants.tagSlotCount` (8) mutual-trust peers for an
-    /// announce cycle, deterministically rotating through the sorted roster when > 8 exist so
-    /// all mutual peers eventually observe a tag.
+    /// announce cycle using an epoch-seeded permutation and overflow-safe modular sliding window
+    /// so no fingerprint prefix bias occurs across restarts and all `N` peers converge within
+    /// `ceil(N / maxSlots)` announces with exact long-run uniformity.
     public func mutualPeersForAnnouncement(
         cycleIndex: UInt64,
+        epoch: UInt64 = 0,
         maxSlots: Int = DConnIdentityConstants.tagSlotCount
     ) -> [TrustedPeerCredential] {
         guard maxSlots > 0 else { return [] }
         let mutual = state.withLock { state in
-            state.credentialsByFingerprint.values
-                .filter { $0.isMutualTrust }
-                .sorted { $0.fingerprint.hexString < $1.fingerprint.hexString }
+            state.credentialsByFingerprint.values.filter { $0.isMutualTrust }
         }
-        guard mutual.count > maxSlots else { return mutual }
-        let offset = Int((cycleIndex * UInt64(maxSlots)) % UInt64(mutual.count))
+        guard !mutual.isEmpty else { return [] }
+
+        let epochBytes = EpochManager.encodeEpochBigEndian(epoch)
+        let ordered = mutual.sorted { lhs, rhs in
+            let lHash = SHA256.hash(data: epochBytes + lhs.fingerprint.rawData)
+            let rHash = SHA256.hash(data: epochBytes + rhs.fingerprint.rawData)
+            return Data(lHash).lexicographicallyPrecedes(Data(rHash))
+        }
+
+        guard ordered.count > maxSlots else { return ordered }
+        let countU64 = UInt64(ordered.count)
+        let strideU64 = UInt64(maxSlots) % countU64
+        let offset = Int(((cycleIndex % countU64) * strideU64) % countU64)
         var selected: [TrustedPeerCredential] = []
         selected.reserveCapacity(maxSlots)
         for i in 0..<maxSlots {
-            selected.append(mutual[(offset + i) % mutual.count])
+            selected.append(ordered[(offset + i) % ordered.count])
         }
         return selected
     }
@@ -151,7 +189,8 @@ public final class PeerAuthenticationManager: Sendable {
         cycleIndex: UInt64 = 0,
         randomBytes: (Int) -> Data = IdentityDerivationService.secureRandomBytes
     ) throws -> Data {
-        let selectedPeers = mutualPeersForAnnouncement(cycleIndex: cycleIndex)
+        _ = try IdentityDerivationService.validateX25519PublicKey(localNoiseStaticPublicKey)
+        let selectedPeers = mutualPeersForAnnouncement(cycleIndex: cycleIndex, epoch: epoch)
         var tags: [Data] = []
         tags.reserveCapacity(selectedPeers.count)
         for peer in selectedPeers {
@@ -175,6 +214,11 @@ public final class PeerAuthenticationManager: Sendable {
         localNoiseStaticPublicKey: Data,
         at date: Date = Date()
     ) -> RecognitionHintMatch? {
+        guard tagBlock.count == DConnIdentityConstants.tagBlockByteCount,
+              (try? IdentityDerivationService.validateX25519PublicKey(localNoiseStaticPublicKey)) != nil else {
+            return nil
+        }
+
         let (candidates, config): ([TrustedPeerCredential], EpochConfiguration) = state.withLock { state in
             let mutual = state.credentialsByFingerprint.values
                 .filter { $0.isMutualTrust }
@@ -210,7 +254,8 @@ public final class PeerAuthenticationManager: Sendable {
                     pairwiseRecognitionKey: existing.pairwiseRecognitionKey,
                     isMutualTrust: existing.isMutualTrust,
                     trustTier: updatedTier,
-                    lastObservedWirePresenceID: announcedWirePresenceID,
+                    lastHintedWirePresenceID: announcedWirePresenceID,
+                    lastAuthenticatedWirePresenceID: existing.lastAuthenticatedWirePresenceID,
                     lastAuthenticatedEpoch: existing.lastAuthenticatedEpoch
                 )
             }
@@ -239,13 +284,21 @@ public final class PeerAuthenticationManager: Sendable {
                 pairwiseRecognitionKey: existing.pairwiseRecognitionKey,
                 isMutualTrust: existing.isMutualTrust,
                 trustTier: updatedTier,
-                lastObservedWirePresenceID: wirePresenceID,
+                lastHintedWirePresenceID: existing.lastHintedWirePresenceID,
+                lastAuthenticatedWirePresenceID: wirePresenceID,
                 lastAuthenticatedEpoch: max(existing.lastAuthenticatedEpoch ?? 0, epoch)
             )
         }
     }
 
     public func purgeAll() {
-        state.withLock { $0.credentialsByFingerprint.removeAll() }
+        state.withLock { state in
+            for key in Array(state.credentialsByFingerprint.keys) {
+                if let cred = state.credentialsByFingerprint.removeValue(forKey: key) {
+                    var keyCopy = cred.pairwiseRecognitionKey
+                    IdentityDerivationService.zeroBytes(&keyCopy)
+                }
+            }
+        }
     }
 }

@@ -82,9 +82,11 @@ $$\text{tag}_{A \to B}(e) = \text{Trunc}_8\big(\text{HMAC-SHA256}(K_{AB},\; E_8 
 Security properties enforced by construction:
 - **Directional key ordering ($pk_A \parallel pk_B$):** $\text{tag}_{A \to B} \ne \text{tag}_{B \to A}$, preventing passive observers from correlating two peers broadcasting identical tags.
 - **Wire-ID binding:** Including $\text{wireID}_A(e)$ inside the MAC prevents lifting a tag and attaching it to a forged `senderID`.
-- **Constant-width shuffled `tagBlock` (64 bytes):** Shuffles real tags and pads remaining slots with CSPRNG bytes so mutual-peer count never leaks. When $> 8$ mutual peers exist, deterministic slot rotation cycles through peers across consecutive announces.
+- **Constant-width shuffled `tagBlock` (64 bytes):** Shuffles real tags and pads remaining slots with CSPRNG bytes so mutual-peer count never leaks.
+- **Epoch-seeded fair rotation (`> 8` mutual peers):** When $N > 8$ mutual peers exist, `PeerAuthenticationManager` orders the mutual roster per epoch using `SHA-256(E8 || fingerprint)` (eliminating static restart fingerprint-prefix bias and cross-epoch ordering correlation) and slides an `8`-slot modular window by `maxSlots` per `cycleIndex`. Every peer is covered within $\lceil N / 8 \rceil$ announcements, and over each period $N / \gcd(N, 8)$ every peer appears with exact uniform frequency without starvation.
+- **Self-registration rejection & memory hygiene:** `registerTrustedPeer` rejects registering the local public key (`PeerAuthenticationError.cannotRegisterSelf`), and `removePeer`/`purgeAll` zero `pairwiseRecognitionKey` buffers.
 - **Unilateral suppression:** Never emits tags for one-way peers.
-- **Hint-only trust ceiling:** A tag match promotes a discovered peer strictly to `.recognizedHint`, never to `.sessionAuthenticated` (blocking presence-replay impersonation).
+- **Hint-only trust ceiling:** A tag match updates `lastHintedWirePresenceID` only and promotes a discovered peer strictly to `.recognizedHint`, never modifying `lastAuthenticatedWirePresenceID` or elevating to `.sessionAuthenticated` (blocking presence-replay impersonation).
 
 ### 3.5 Cross-Epoch Authenticated Identity Transition (`IdentityTransitionManager`)
 
@@ -151,16 +153,28 @@ Independently computed in Python (`hmac` / `hashlib`) and asserted byte-for-byte
   - `epoch = 0` (`E8 = 0000000000000000`):
     - `ID(A, 0) = 97f2744899ac647352bd44f14bfdef26`
     - `wire(A, 0) = a61dc2dcf366b869`
+  - `epoch = 1` (`E8 = 0000000000000001`):
+    - `ID(A, 1) = ea122fe2d25d32b34e832364ee8a5b85`
+    - `wire(A, 1) = 257d823cf862380b`
   - `epoch = 100` (`E8 = 0000000000000064`):
     - `ID(A, 100) = d4f754516c1f52483e76fc54620dfdc1`
     - `wire(A, 100) = 936b4ca8fea137db`
   - `epoch = 101` (`E8 = 0000000000000065`):
     - `ID(A, 101) = 18afb324d296af000756ee245edefec0`
     - `wire(A, 101) = f44191f70ab031e2`
+  - `epoch = 495555` (`E8 = 0000000000078fc3`):
+    - `ID(A, 495555) = 5c4bf15299d395150e471bd9e34ce429`
+    - `wire(A, 495555) = 672efd0a85c7f5b0`
+  - `epoch = 4294967303` (`2^32 + 7`, `E8 = 0000000100000007`):
+    - `ID(A, 4294967303) = 66d978d460cc1812c9591ded97978871`
+    - `wire(A, 4294967303) = c1b201e9b1eb1c6f`
 - Inputs (Device B): `Ki = a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf`
   - `epoch = 100` (`E8 = 0000000000000064`):
     - `ID(B, 100) = c33bcd8c455ae5d969ee07c8adc131ae`
     - `wire(B, 100) = 2dfdb8da3423add8`
+- Transition Binding Vector (`verifierPub = 0x12 * 32`, `nonce = 0x34 * 16`, `noiseStaticPub = 0x0A * 32`, `epoch = 100`):
+  - `challengeBindingContext = f94774386f5ca4a68e77b9c59654599064f2c2bd3cd0ba0a11c8748d15bbafba`
+  - `SHA-256(preimage 124B) = ddfde5fafdbdeddc1d09c99ae6b0d8861b1ca9569d9da346651b09b11a3f7dea`
 - Pairwise Recognition Inputs: `sharedSecret = 0x42 * 32`, `pubA = 0x0A * 32`, `pubB = 0x0B * 32`, `wireA = 0xA1 * 8`, `epoch = 100`:
   - `K_AB = 5835f9af5f3124f56735f85b50a05607f8a9f2f7aafbea569d7699ea6db4eaf1`
   - `tag_A->B(100) = 2acb0a12c53facc4`
@@ -175,9 +189,9 @@ Independently computed in Python (`hmac` / `hashlib`) and asserted byte-for-byte
 2. **Presence Replay Within Window:** Because restricted announcements do not carry Ed25519 keys, an attacker can replay a verbatim restricted announcement within the same epoch; DConn mitigates impact by limiting tag matches to `.recognizedHint` only.
 3. **Co-Presence & Traffic Side-Channels:** Radio RSSI, transmission timing, burst cadence, and packet lengths remain observable until Phase 5 metadata mitigations (`DConnPrivacy`) are integrated and evaluated in Phase 6.
 
-### Unit Test Coverage (`Tests/DConnIdentityTests/`)
-- `EpochManagerTests.swift`: Boundary quantization, `E8` encoding/decoding, `±1` non-underflowing windows, config bounds, monotonic rollback floor.
-- `IdentityDerivationTests.swift`: Python reference vectors, determinism, cross-epoch/cross-device independence, domain separation, RFC 7748 Curve25519 low-order checks, directional tag binding.
-- `DynamicIdentityManagerTests.swift`: Provisioning, restart survival, cross-epoch relaunch, grace-window cleanup, locked-Keychain fail-closed check, persisted rollback floor, root secret rotation, panic wipe.
-- `IdentityTransitionManagerTests.swift`: Cross-epoch active-session rebinding, grace alias expiry, exact replay rejection, stale epoch rejection, static-key transplant rejection, wrong binding context rejection, tampered signature rejection, signing-key swap rejection, 193-byte binary codec.
-- `PeerAuthenticationManagerTests.swift`: End-to-end mutual recognition across epochs, `.recognizedHint` trust ceiling, unilateral tag suppression, >8 peer deterministic slot rotation.
+### Unit Test Coverage (`Tests/DConnIdentityTests/` — 47 `@Test` Functions)
+- `EpochManagerTests.swift` (11 tests): Boundary quantization, origin offsets, `E8` encoding/decoding, `±1` non-underflowing windows, tolerance bound & validating `Codable` decoder hardening, `UInt64.max` clamp, monotonic/non-monotonic rollback & forward-jump behavior, and concurrent observation safety.
+- `IdentityDerivationTests.swift` (9 tests): Python reference vectors (`ep=0, 1, 100, 101, 495555, 2^32+7`, challenge context, 124B preimage SHA-256), determinism, cross-epoch/cross-device independence, negative input validation & hex parsing, all 15 RFC 7748 Curve25519 low-order checks, 25-pair randomized X25519 symmetry & 8-tag block checks, and constant-time comparison primitives.
+- `DynamicIdentityManagerTests.swift` (10 tests): Provisioning, restart survival, cross-epoch relaunch, grace-window cleanup, multi-epoch jump grace exclusion, corrupted secrets/JSON handling, locked/denied Keychain fail-closed check, transient metadata write retry + rollback floor, accurate `didDetectClockRollback` event flag, atomic re-key rollback, partial wipe reporting + post-wipe lockout, and concurrent RAM/store `Ki` consistency.
+- `IdentityTransitionManagerTests.swift` (10 tests): Cross-epoch active-session rebinding, grace alias expiry, rapid transition single-retiring-alias eviction, multi-epoch jump omission, same-epoch new-session reconnect, exact/stale replay rejection, forged/transplanted/wrong-context/swapped-key/weak-key/mismatch rejections, pre-pinned signing key protection & peer removal, `wireID` collision protection, 193-byte binary codec + version check, and concurrent multi-peer verification.
+- `PeerAuthenticationManagerTests.swift` (7 tests): End-to-end mutual recognition across epochs, `.recognizedHint` trust ceiling & separation from `lastAuthenticatedWirePresenceID`, self-registration & invalid key rejection, unilateral tag suppression, epoch-seeded fair permutation across `N = 10, 12, 17, 20` mutual peers, malformed tag/stale epoch/peer removal checks, and concurrent matching/promotion.

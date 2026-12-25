@@ -292,7 +292,8 @@ public enum IdentityDerivationService {
             throw IdentityDerivationError.invalidPublicKey
         }
 
-        let sharedBytes = sharedSecret.withUnsafeBytes { Data($0) }
+        var sharedBytes = sharedSecret.withUnsafeBytes { Data($0) }
+        defer { zeroBytes(&sharedBytes) }
         guard !constantTimeIsZero(sharedBytes) else {
             throw IdentityDerivationError.invalidPublicKey
         }
@@ -500,6 +501,14 @@ public enum IdentityDerivationService {
             acc |= byte
         }
         return acc == 0
+    }
+
+    /// Overwrites mutable secret byte storage before releasing it.
+    internal static func zeroBytes(_ data: inout Data) {
+        if !data.isEmpty {
+            data.resetBytes(in: data.startIndex..<data.endIndex)
+        }
+        data = Data()
     }
 }
 

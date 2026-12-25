@@ -36,3 +36,9 @@
 - **Context:** Reusing BitChat's GATT Service UUID (`F47B5E2D-...`) with DConn's privacy-preserving packets would cause BitChat v1 clients to treat DConn nodes as broken peers or downgrade communication to cleartext v1 announces.
 - **Decision:** Assign DConn dedicated identifiers (`org.dconn.mesh`, service UUID `D8C0AA01-7B2E-4F19-9A3C-5E7D2B8F1001`, characteristic UUID `D8C0AA02-7B2E-4F19-9A3C-5E7D2B8F1002`).
 - **Consequence:** Prevents accidental protocol downgrade or cross-app cleartext identity exposure.
+
+## ADR-008: Reconcile 6 Logical Layers onto 7 SwiftPM Targets & Restrict UI/Secret Boundaries
+- **Context:** Stage B audit identified that `ARCHITECTURE.md` called the design a 6-layer architecture while `Package.swift` defined 7 production targets, and `DConnUI` directly depended on `DConnNetworking` while `DynamicIdentityManager.StorageKeys` was `public`.
+- **Decision:** Explicitly map Layer 1 (Application) across `DConnApp`, `DConnUI`, and `DConnMessaging`, and Layers 5 & 6 (Mesh Networking + BLE Hardware) inside `DConnNetworking` (`BLEMeshEngine` + `BLELinkLayer`); remove `DConnNetworking` from `DConnUI` dependencies; make `DynamicIdentityManager.StorageKeys` `internal`.
+- **Consequence:** `DConnUI` cannot import networking/BLE internals or query raw Keychain secret keys directly, matching strict layered isolation without artificial wrappers.
+

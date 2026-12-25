@@ -18,6 +18,12 @@ struct IdentityDerivationTests {
         #expect(idA0.hexString == "97f2744899ac647352bd44f14bfdef26")
         #expect(wireA0.hexString == "a61dc2dcf366b869")
 
+        // Epoch 1
+        let idA1 = try IdentityDerivationService.deriveApplicationPseudonym(deviceSecret: secretA, epoch: 1)
+        let wireA1 = IdentityDerivationService.deriveNetworkPresenceID(from: idA1)
+        #expect(idA1.hexString == "ea122fe2d25d32b34e832364ee8a5b85")
+        #expect(wireA1.hexString == "257d823cf862380b")
+
         // Epoch 100
         let idA100 = try IdentityDerivationService.deriveApplicationPseudonym(deviceSecret: secretA, epoch: 100)
         let wireA100 = IdentityDerivationService.deriveNetworkPresenceID(from: idA100)
@@ -30,11 +36,44 @@ struct IdentityDerivationTests {
         #expect(idA101.hexString == "18afb324d296af000756ee245edefec0")
         #expect(wireA101.hexString == "f44191f70ab031e2")
 
+        // Epoch 495555 and >32-bit epoch 4294967303 (2^32 + 7)
+        let idA495555 = try IdentityDerivationService.deriveApplicationPseudonym(deviceSecret: secretA, epoch: 495_555)
+        let wireA495555 = IdentityDerivationService.deriveNetworkPresenceID(from: idA495555)
+        #expect(idA495555.hexString == "5c4bf15299d395150e471bd9e34ce429")
+        #expect(wireA495555.hexString == "672efd0a85c7f5b0")
+
+        let idAHigh = try IdentityDerivationService.deriveApplicationPseudonym(deviceSecret: secretA, epoch: (1 << 32) + 7)
+        let wireAHigh = IdentityDerivationService.deriveNetworkPresenceID(from: idAHigh)
+        #expect(idAHigh.hexString == "66d978d460cc1812c9591ded97978871")
+        #expect(wireAHigh.hexString == "c1b201e9b1eb1c6f")
+
         // Different device B at epoch 100
         let idB100 = try IdentityDerivationService.deriveApplicationPseudonym(deviceSecret: secretB, epoch: 100)
         let wireB100 = IdentityDerivationService.deriveNetworkPresenceID(from: idB100)
         #expect(idB100.hexString == "c33bcd8c455ae5d969ee07c8adc131ae")
         #expect(wireB100.hexString == "2dfdb8da3423add8")
+
+        // Challenge binding context & 124-byte transition preimage SHA-256 vector
+        let challengeContext = try IdentityDerivationService.challengeBindingContext(
+            verifierNoiseStaticPublicKey: Data(repeating: 0x12, count: 32),
+            challengeNonce: Data(repeating: 0x34, count: 16)
+        )
+        #expect(
+            challengeContext.dconnHexString()
+                == "f94774386f5ca4a68e77b9c59654599064f2c2bd3cd0ba0a11c8748d15bbafba"
+        )
+        let preimage = try IdentityDerivationService.canonicalTransitionBindingMessage(
+            epoch: 100,
+            wirePresenceID: wireA100,
+            applicationPseudonym: idA100,
+            noiseStaticPublicKey: Data(repeating: 0x0A, count: 32),
+            bindingContext: challengeContext
+        )
+        #expect(preimage.count == 124)
+        #expect(
+            Data(SHA256.hash(data: preimage)).dconnHexString()
+                == "ddfde5fafdbdeddc1d09c99ae6b0d8861b1ca9569d9da346651b09b11a3f7dea"
+        )
     }
 
     @Test("same device same epoch is deterministic; different epochs and devices diverge")
@@ -71,19 +110,57 @@ struct IdentityDerivationTests {
         }
     }
 
-    @Test("X25519 low-order and all-zero public keys are rejected")
+    @Test("X25519 low-order, all-zero, and malformed Ed25519/X25519 public keys are rejected")
     func weakPublicKeysRejected() {
-        #expect(throws: IdentityDerivationError.invalidPublicKey) {
-            _ = try IdentityDerivationService.validateX25519PublicKey(Data(repeating: 0x00, count: 32))
-        }
-        #expect(throws: IdentityDerivationError.invalidPublicKey) {
-            _ = try IdentityDerivationService.validateX25519PublicKey(Data([0x01] + [UInt8](repeating: 0x00, count: 31)))
-        }
-        #expect(throws: IdentityDerivationError.invalidPublicKey) {
-            _ = try IdentityDerivationService.validateX25519PublicKey(Data(repeating: 0xff, count: 32))
+        let lowOrderPoints: [Data] = [
+            Data(repeating: 0x00, count: 32),
+            Data([0x01] + [UInt8](repeating: 0x00, count: 31)),
+            Data([0xe0, 0xeb, 0x7a, 0x7c, 0x3b, 0x41, 0xb8, 0xae, 0x16, 0x56, 0xe3,
+                  0xfa, 0xf1, 0x9f, 0xc4, 0x6a, 0xda, 0x09, 0x8d, 0xeb, 0x9c, 0x32,
+                  0xb1, 0xfd, 0x86, 0x62, 0x05, 0x16, 0x5f, 0x49, 0xb8, 0x00]),
+            Data([0x5f, 0x9c, 0x95, 0xbc, 0xa3, 0x50, 0x8c, 0x24, 0xb1, 0xd0, 0xb1,
+                  0x55, 0x9c, 0x83, 0xef, 0x5b, 0x04, 0x44, 0x5c, 0xc4, 0x58, 0x1c,
+                  0x8e, 0x86, 0xd8, 0x22, 0x4e, 0xdd, 0xd0, 0x9f, 0x11, 0x57]),
+            Data([0xec] + [UInt8](repeating: 0xff, count: 30) + [0x7f]),
+            Data([0xed] + [UInt8](repeating: 0xff, count: 30) + [0x7f]),
+            Data([0xee] + [UInt8](repeating: 0xff, count: 30) + [0x7f]),
+            Data([0x00] + [UInt8](repeating: 0x00, count: 30) + [0x80]),
+            Data([0x01] + [UInt8](repeating: 0x00, count: 30) + [0x80]),
+            Data([0xe0, 0xeb, 0x7a, 0x7c, 0x3b, 0x41, 0xb8, 0xae, 0x16, 0x56, 0xe3,
+                  0xfa, 0xf1, 0x9f, 0xc4, 0x6a, 0xda, 0x09, 0x8d, 0xeb, 0x9c, 0x32,
+                  0xb1, 0xfd, 0x86, 0x62, 0x05, 0x16, 0x5f, 0x49, 0xb8, 0x80]),
+            Data([0x5f, 0x9c, 0x95, 0xbc, 0xa3, 0x50, 0x8c, 0x24, 0xb1, 0xd0, 0xb1,
+                  0x55, 0x9c, 0x83, 0xef, 0x5b, 0x04, 0x44, 0x5c, 0xc4, 0x58, 0x1c,
+                  0x8e, 0x86, 0xd8, 0x22, 0x4e, 0xdd, 0xd0, 0x9f, 0x11, 0xd7]),
+            Data([0xec] + [UInt8](repeating: 0xff, count: 31)),
+            Data([0xed] + [UInt8](repeating: 0xff, count: 31)),
+            Data([0xee] + [UInt8](repeating: 0xff, count: 31)),
+            Data(repeating: 0xff, count: 32)
+        ]
+
+        let validLocal = Curve25519.KeyAgreement.PrivateKey().rawRepresentation
+        for point in lowOrderPoints {
+            #expect(throws: IdentityDerivationError.invalidPublicKey) {
+                _ = try IdentityDerivationService.validateX25519PublicKey(point)
+            }
+            #expect(throws: IdentityDerivationError.invalidPublicKey) {
+                _ = try IdentityDerivationService.deriveFingerprint(noiseStaticPublicKey: point)
+            }
+            #expect(throws: IdentityDerivationError.invalidPublicKey) {
+                _ = try IdentityDerivationService.derivePairwiseRecognitionKey(
+                    localNoiseStaticPrivateKey: validLocal,
+                    remoteNoiseStaticPublicKey: point
+                )
+            }
         }
         #expect(throws: IdentityDerivationError.invalidPublicKey) {
             _ = try IdentityDerivationService.validateX25519PublicKey(Data([0x01, 0x02]))
+        }
+        #expect(throws: IdentityDerivationError.invalidPublicKey) {
+            _ = try IdentityDerivationService.validateEd25519PublicKey(Data(repeating: 0x00, count: 32))
+        }
+        #expect(throws: IdentityDerivationError.invalidPublicKey) {
+            _ = try IdentityDerivationService.validateEd25519PublicKey(Data(repeating: 0x01, count: 16))
         }
     }
 
@@ -168,5 +245,162 @@ struct IdentityDerivationTests {
         )
         #expect(keyAlice == keyBob)
         #expect(keyAlice.count == 32)
+    }
+
+    @Test("negative input validation, hex decoding, and domain separation enforcement")
+    func negativeValidationAcrossDerivationPrimitives() throws {
+        #expect(throws: IdentityDerivationError.invalidDomainSeparationConstant) {
+            _ = try IdentityDerivationService.deriveApplicationPseudonym(
+                deviceSecret: secretA,
+                epoch: 0,
+                applicationDomain: Data()
+            )
+        }
+        #expect(throws: IdentityDerivationError.invalidPrivateKey) {
+            _ = try IdentityDerivationService.derivePairwiseRecognitionKey(
+                localNoiseStaticPrivateKey: Data(repeating: 0x01, count: 16),
+                remoteNoiseStaticPublicKey: Data(repeating: 0x0A, count: 32)
+            )
+        }
+        let wire = try IdentityDerivationService.deriveNetworkPresenceID(
+            from: try IdentityDerivationService.deriveApplicationPseudonym(deviceSecret: secretA, epoch: 1)
+        )
+        let id = try IdentityDerivationService.deriveApplicationPseudonym(deviceSecret: secretA, epoch: 1)
+
+        #expect(throws: IdentityDerivationError.invalidRecognitionKeyLength(expected: 32, actual: 31)) {
+            _ = try IdentityDerivationService.deriveRecognitionTag(
+                recognitionKey: Data(repeating: 0x42, count: 31),
+                epoch: 1,
+                senderNoiseStaticPublicKey: Data(repeating: 0x0A, count: 32),
+                recipientNoiseStaticPublicKey: Data(repeating: 0x0B, count: 32),
+                wirePresenceID: wire
+            )
+        }
+        #expect(throws: IdentityDerivationError.invalidPublicKey) {
+            _ = try IdentityDerivationService.deriveRecognitionTag(
+                recognitionKey: Data(repeating: 0x42, count: 32),
+                epoch: 1,
+                senderNoiseStaticPublicKey: Data(repeating: 0x0A, count: 31),
+                recipientNoiseStaticPublicKey: Data(repeating: 0x0B, count: 32),
+                wirePresenceID: wire
+            )
+        }
+        #expect(throws: IdentityDerivationError.invalidChallengeNonceLength(minimum: 16, actual: 15)) {
+            _ = try IdentityDerivationService.challengeBindingContext(
+                verifierNoiseStaticPublicKey: Data(repeating: 0x12, count: 32),
+                challengeNonce: Data(repeating: 0x34, count: 15)
+            )
+        }
+        #expect(throws: IdentityDerivationError.invalidPublicKey) {
+            _ = try IdentityDerivationService.challengeBindingContext(
+                verifierNoiseStaticPublicKey: Data(repeating: 0x00, count: 32),
+                challengeNonce: Data(repeating: 0x34, count: 16)
+            )
+        }
+        #expect(throws: IdentityDerivationError.invalidPublicKey) {
+            _ = try IdentityDerivationService.canonicalTransitionBindingMessage(
+                epoch: 1,
+                wirePresenceID: wire,
+                applicationPseudonym: id,
+                noiseStaticPublicKey: Data(repeating: 0x0A, count: 31),
+                bindingContext: Data(repeating: 0x55, count: 32)
+            )
+        }
+        #expect(throws: IdentityDerivationError.invalidBindingContextLength(expected: 32, actual: 16)) {
+            _ = try IdentityDerivationService.canonicalTransitionBindingMessage(
+                epoch: 1,
+                wirePresenceID: wire,
+                applicationPseudonym: id,
+                noiseStaticPublicKey: Data(repeating: 0x0A, count: 32),
+                bindingContext: Data(repeating: 0x55, count: 16)
+            )
+        }
+
+        #expect(ApplicationPseudonym(rawData: Data(repeating: 0, count: 15)) == nil)
+        #expect(NetworkPresenceID(rawData: Data(repeating: 0, count: 9)) == nil)
+        #expect(IdentityFingerprint(rawData: Data(repeating: 0, count: 31)) == nil)
+        #expect(Data(dconnHex: "  0xAbCdEf \n")?.dconnHexString() == "abcdef")
+        #expect(Data(dconnHex: "0X00ff")?.dconnHexString() == "00ff")
+        #expect(Data(dconnHex: "")?.isEmpty == true)
+        #expect(Data(dconnHex: "abc") == nil)
+        #expect(Data(dconnHex: "zzzz") == nil)
+    }
+
+    @Test("randomized multi-pair X25519 recognition keys and shuffled 8-slot blocks maintain symmetry and uniqueness")
+    func randomizedPairwiseSymmetryAndBlockUniqueness() throws {
+        var distinctKeys = Set<Data>()
+        let epoch: UInt64 = 777
+        for _ in 0..<25 {
+            let a = Curve25519.KeyAgreement.PrivateKey()
+            let b = Curve25519.KeyAgreement.PrivateKey()
+            let kAB = try IdentityDerivationService.derivePairwiseRecognitionKey(
+                localNoiseStaticPrivateKey: a.rawRepresentation,
+                remoteNoiseStaticPublicKey: b.publicKey.rawRepresentation
+            )
+            let kBA = try IdentityDerivationService.derivePairwiseRecognitionKey(
+                localNoiseStaticPrivateKey: b.rawRepresentation,
+                remoteNoiseStaticPublicKey: a.publicKey.rawRepresentation
+            )
+            #expect(kAB == kBA)
+            #expect(!IdentityDerivationService.constantTimeIsZero(kAB))
+            distinctKeys.insert(kAB)
+        }
+        #expect(distinctKeys.count == 25)
+
+        let sender = Curve25519.KeyAgreement.PrivateKey()
+        let senderWire = try #require(NetworkPresenceID(rawData: IdentityDerivationService.secureRandomBytes(8)))
+        var peers: [(priv: Curve25519.KeyAgreement.PrivateKey, key: Data)] = []
+        var tags: [Data] = []
+        for _ in 0..<DConnIdentityConstants.tagSlotCount {
+            let recipient = Curve25519.KeyAgreement.PrivateKey()
+            let recognitionKey = try IdentityDerivationService.derivePairwiseRecognitionKey(
+                localNoiseStaticPrivateKey: sender.rawRepresentation,
+                remoteNoiseStaticPublicKey: recipient.publicKey.rawRepresentation
+            )
+            let tag = try IdentityDerivationService.deriveRecognitionTag(
+                recognitionKey: recognitionKey,
+                epoch: epoch,
+                senderNoiseStaticPublicKey: sender.publicKey.rawRepresentation,
+                recipientNoiseStaticPublicKey: recipient.publicKey.rawRepresentation,
+                wirePresenceID: senderWire
+            )
+            peers.append((recipient, recognitionKey))
+            tags.append(tag)
+        }
+
+        let block = IdentityDerivationService.buildTagBlock(tags: tags)
+        #expect(block.count == 64)
+        for (recipient, recognitionKey) in peers {
+            #expect(IdentityDerivationService.blockMatches(
+                block,
+                recognitionKey: recognitionKey,
+                senderNoiseStaticPublicKey: sender.publicKey.rawRepresentation,
+                recipientNoiseStaticPublicKey: recipient.publicKey.rawRepresentation,
+                wirePresenceID: senderWire,
+                candidateEpochs: [epoch - 1, epoch, epoch + 1]
+            ))
+            #expect(!IdentityDerivationService.blockMatches(
+                block,
+                recognitionKey: recognitionKey,
+                senderNoiseStaticPublicKey: sender.publicKey.rawRepresentation,
+                recipientNoiseStaticPublicKey: recipient.publicKey.rawRepresentation,
+                wirePresenceID: senderWire,
+                candidateEpochs: [epoch + 2]
+            ))
+        }
+    }
+
+    @Test("constant-time equality and zero-check distinguish single-bit differences and length mismatches")
+    func constantTimeComparisonPrimitives() {
+        let base = Data([0x10, 0x20, 0x30, 0x40])
+        #expect(IdentityDerivationService.constantTimeEquals(base, base))
+        #expect(IdentityDerivationService.constantTimeEquals(Data(), Data()))
+        #expect(!IdentityDerivationService.constantTimeEquals(base, Data([0x11, 0x20, 0x30, 0x40])))
+        #expect(!IdentityDerivationService.constantTimeEquals(base, Data([0x10, 0x20, 0x31, 0x40])))
+        #expect(!IdentityDerivationService.constantTimeEquals(base, Data([0x10, 0x20, 0x30, 0x41])))
+        #expect(!IdentityDerivationService.constantTimeEquals(base, Data([0x10, 0x20, 0x30])))
+
+        #expect(IdentityDerivationService.constantTimeIsZero(Data(repeating: 0, count: 32)))
+        #expect(!IdentityDerivationService.constantTimeIsZero(Data([UInt8](repeating: 0, count: 31) + [0x01])))
     }
 }

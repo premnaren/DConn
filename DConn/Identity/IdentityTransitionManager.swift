@@ -100,6 +100,7 @@ public enum IdentityTransitionError: Error, Equatable, Sendable {
     case staticKeyMismatch
     case bindingContextMismatch
     case presenceIDDerivationMismatch
+    case presenceIDCollision
     case epochOutOfWindow(received: UInt64, minAccepted: UInt64, maxAccepted: UInt64)
     case invalidSignature
     case signingKeyMismatch
@@ -160,10 +161,37 @@ public final class IdentityTransitionManager: Sendable {
 
     /// Pre-populates a pinned Ed25519 signing key for an already-verified peer fingerprint
     /// (loaded from encrypted local identity storage on launch).
+    /// Refuses to silently overwrite a differing pre-existing pin.
     public func pinSigningKey(_ signingPublicKey: Data, forFingerprint fingerprint: IdentityFingerprint) throws {
         _ = try IdentityDerivationService.validateEd25519PublicKey(signingPublicKey)
+        let normalized = Data(signingPublicKey)
+        try state.withLock { state in
+            if let existing = state.pinnedSigningKeysByFingerprint[fingerprint],
+               !IdentityDerivationService.constantTimeEquals(existing, normalized) {
+                throw IdentityTransitionError.signingKeyMismatch
+            }
+            state.pinnedSigningKeysByFingerprint[fingerprint] = normalized
+        }
+    }
+
+    /// Removes a peer's continuity state, pinned key, active/retiring aliases, and replay window.
+    public func removePeer(forFingerprint fingerprint: IdentityFingerprint) {
         state.withLock { state in
-            state.pinnedSigningKeysByFingerprint[fingerprint] = Data(signingPublicKey)
+            if let record = state.recordsByFingerprint.removeValue(forKey: fingerprint) {
+                if state.activeFingerprintByPresenceID[record.activeWirePresenceID] == fingerprint {
+                    state.activeFingerprintByPresenceID.removeValue(forKey: record.activeWirePresenceID)
+                }
+                if let prev = record.previousWirePresenceID,
+                   state.retiringAliasesByPresenceID[prev]?.fingerprint == fingerprint {
+                    state.retiringAliasesByPresenceID.removeValue(forKey: prev)
+                }
+            }
+            state.retiringAliasesByPresenceID = state.retiringAliasesByPresenceID.filter {
+                $0.value.fingerprint != fingerprint
+            }
+            state.pinnedSigningKeysByFingerprint.removeValue(forKey: fingerprint)
+            state.seenProofDigestsByFingerprint.removeValue(forKey: fingerprint)
+            state.seenProofOrderByFingerprint.removeValue(forKey: fingerprint)
         }
     }
 
@@ -274,20 +302,32 @@ public final class IdentityTransitionManager: Sendable {
                 }
             }
 
-            // 10. Commit pin, replay digest, and active/retiring presence routing aliases.
+            // 10. Reject active routing collision with a different authenticated peer.
+            if let currentOwner = state.activeFingerprintByPresenceID[proof.wirePresenceID],
+               currentOwner != fingerprint {
+                throw IdentityTransitionError.presenceIDCollision
+            }
+
+            // 11. Commit pin, replay digest, and active/retiring presence routing aliases.
             state.pinnedSigningKeysByFingerprint[fingerprint] = proof.signingPublicKey
             Self.recordSeenProofDigest(proofDigest, for: fingerprint, state: &state)
 
             let previousWireID = existing?.activeWirePresenceID
             let isRotation = previousWireID != nil && previousWireID != proof.wirePresenceID
+            let isAdjacentTransition = existing.map { proof.epoch == $0.lastVerifiedEpoch &+ 1 } ?? false
             let graceEnd: Date?
-            if isRotation, previousWireID != nil, state.configuration.graceWindowSeconds > 0 {
+            if isRotation, isAdjacentTransition, state.configuration.graceWindowSeconds > 0 {
                 graceEnd = date.addingTimeInterval(state.configuration.graceWindowSeconds)
             } else {
                 graceEnd = nil
             }
 
-            if let prevID = previousWireID, prevID != proof.wirePresenceID {
+            if isRotation, let prevID = previousWireID {
+                // Evict any earlier retiring alias for this peer so at most one retiring ID exists.
+                if let priorRetiring = existing?.previousWirePresenceID,
+                   state.retiringAliasesByPresenceID[priorRetiring]?.fingerprint == fingerprint {
+                    state.retiringAliasesByPresenceID.removeValue(forKey: priorRetiring)
+                }
                 state.activeFingerprintByPresenceID.removeValue(forKey: prevID)
                 if let graceEnd {
                     state.retiringAliasesByPresenceID[prevID] = RetiringAlias(
@@ -297,8 +337,10 @@ public final class IdentityTransitionManager: Sendable {
                 }
             }
 
-            // Clear any retiring alias for the new wireID and bind it as active.
-            state.retiringAliasesByPresenceID.removeValue(forKey: proof.wirePresenceID)
+            // Clear any retiring alias matching the newly active wireID and bind it as active.
+            if state.retiringAliasesByPresenceID[proof.wirePresenceID]?.fingerprint == fingerprint {
+                state.retiringAliasesByPresenceID.removeValue(forKey: proof.wirePresenceID)
+            }
             state.activeFingerprintByPresenceID[proof.wirePresenceID] = fingerprint
 
             let updatedRecord = PeerContinuityRecord(
@@ -308,7 +350,7 @@ public final class IdentityTransitionManager: Sendable {
                 lastVerifiedEpoch: proof.epoch,
                 activeApplicationPseudonym: proof.applicationPseudonym,
                 activeWirePresenceID: proof.wirePresenceID,
-                previousWirePresenceID: isRotation ? previousWireID : existing?.previousWirePresenceID,
+                previousWirePresenceID: isRotation ? (graceEnd != nil ? previousWireID : nil) : existing?.previousWirePresenceID,
                 previousGraceValidUntil: isRotation ? graceEnd : existing?.previousGraceValidUntil,
                 transitionCount: (existing?.transitionCount ?? 0) + (isRotation ? 1 : 0)
             )

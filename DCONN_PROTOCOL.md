@@ -60,3 +60,11 @@ Inside `noiseEncrypted` (`0x11`) ciphertext, all payloads share one authenticate
 - `0x26` *(DConn Assignment)*: `identityTransitionProof` (193-byte `IdentityTransitionProof` binding `E8`, `wireID`, `ID(i, e)`, `noiseStaticPublicKey`, `signingPublicKey`, Noise handshake hash `bindingContext`, and Ed25519 signature)
 
 *Note:* Every received BLE frame and TLV payload is treated as untrusted input with explicit byte-length ceilings, canonical TLV checks, timestamp skew validation (`±120s`), and per-peer/global rate limits (`NoiseRateLimiter`, `BLEAnnounceThrottle`).
+
+---
+
+## 5. Phase 1 BLE Bring-Up Readiness & Handshake Binding Constraint
+
+1. **Minimal Phase 1 Scope (Two-Device Discovery & Packet Exchange):** Phase 1 connects two physical iOS devices directly over DConn's isolated GATT service (`D8C0AA01-...`) and characteristic (`D8C0AA02-...`) without importing BitChat branding, Nostr, Tor/Arti, Cashu, Push Gateway, or multi-hop gossip routing.
+2. **Zero Static-Identity Exposure at Application Layer:** Phase 1 transport test packets must never serialize permanent Ed25519/X25519 keys or SHA-256 fingerprints into unencrypted BLE advertisements or headers.
+3. **Phase 4 Noise `handshakeHash` Retention Requirement:** When integrating upstream `NoiseSession.swift` into `DConnSecurity` (Phase 3–4), DConn must preserve the 32-byte `handshakeHash` returned by `NoiseHandshakeState.getTransportCiphers` (currently discarded via `_` at line 127 of `bitchat-reference`) and supply it as `expectedBindingContext` to `IdentityTransitionManager.verifyAndApplyTransitionProof` (`IDENTITY_TRANSITION_AUDIT.md`).

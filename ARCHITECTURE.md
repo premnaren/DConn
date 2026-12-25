@@ -1,6 +1,6 @@
 # DConn System Architecture
 
-**Status:** Phase 0 Complete (Foundation + Isolated Dynamic Identity Layer Implemented)  
+**Status:** Phase 0 Audit & Hardening In Progress (macOS/Xcode validation pending)  
 **Target Platform:** iOS 18+ (Swift 6, SwiftUI, CoreBluetooth, CryptoKit, Apple Keychain), macOS 15+ SwiftPM testability  
 **Upstream Reference:** BitChat (`permissionlesstech/bitchat`, commit `18cfe41e06418dd5aec1818c29a17c765a8dd5de` on branch `bitchat-reference`)
 
@@ -11,49 +11,54 @@
 DConn is an offline-first, decentralized Bluetooth Low Energy (BLE) mesh messenger designed to deliver reliable **Public Mesh** and **Private P2P Mesh** communication while defending against passive identity correlation, announcement-based topology disclosure, and metadata leakage.
 
 1. **Zero Mandatory Infrastructure:** All identity derivation, discovery, key exchange, routing, and message persistence execute locally on-device with no centralized server, phone-number registry, or internet requirement.
-2. **Compile-Time Layered Separation:** `Package.swift` enforces a strict directed acyclic graph across six architectural layers so lower layers cannot depend on UI or BLE side effects, and `DConnIdentity` remains completely isolated and testable without CoreBluetooth.
+2. **Compile-Time Layered Separation:** `Package.swift` enforces a strict directed acyclic graph across the six architectural layers (realized across seven SwiftPM targets) so lower layers cannot depend on UI or BLE side effects, `DConnUI` cannot import `DConnNetworking`, and `DConnIdentity` remains completely isolated and testable without CoreBluetooth.
 3. **Strict Concurrency Safety (Swift 6):** All shared state uses `Sendable` value types, `Synchronization.Mutex` leaf locks, or deterministic serial queues (`bleQueue` and `mesh.message` from BitChat's V3 BLE contract) with zero unsynchronized mutable state.
 4. **Proven Cryptography & Transport Reuse:** Interactive E2E encryption reuses BitChat's Noise `XX` (`Curve25519` / `ChaCha20-Poly1305` / `SHA-256`) engine and CoreBluetooth link layer, while DConn introduces independent dynamic identity, restricted announcements, and metadata protections.
 5. **Research Simulation Isolation:** The Python discrete-event simulation and React/TypeScript research workbench remain independent experimental/forensic evaluation tools and are never mixed into mobile runtime code.
 
 ---
 
-## 2. Six-Layer Target Architecture
+## 2. Six-Layer Logical Architecture Mapped to Seven SwiftPM Targets
+
+DConn separates **six logical architectural layers**, mapped cleanly onto **seven SwiftPM production targets** (plus isolated test targets) in [Package.swift](Package.swift) so that presentation (`DConnUI`), app lifecycle (`DConnApp`), and messaging orchestration (`DConnMessaging`) maintain strict compile-time boundaries:
 
 ```mermaid
 flowchart TD
-    UI["1. Application Layer (DConnApp / DConnUI)\nSwiftUI Views, Onboarding, Settings, Chat Coordinators"]
-    MSG["2. Messaging Layer (DConnMessaging)\nMode A: Public Mesh | Mode B: Private P2P"]
-    NET["3. Mesh Networking Layer (DConnNetworking)\nMulti-hop Flooding, TTL, Dedup, Fragmentation, Packet Codec"]
-    PRIV["4. Privacy Layer (DConnPrivacy)\nRestrictedAnnouncementPolicy, MetadataPrivacyManager, Padding/Timing"]
-    ID["5. Identity Layer (DConnIdentity)\nDynamicIdentityManager, EpochManager, IdentityTransitionManager, PeerAuthenticationManager"]
-    SEC["6. Cryptographic Layer (DConnSecurity)\nNoise XX / X Sessions, Ed25519, Keychain Store"]
-    BLE["7. BLE Hardware Integration (DConnNetworking/BLE)\nCoreBluetooth Central & Peripheral, BLERadioController"]
+    APP["Layer 1a: Application Entry (DConnApp)\nLifecycle, Single Identity Runtime Owner, Permissions"]
+    UI["Layer 1b: Presentation UI (DConnUI)\nSwiftUI Screens (Zero BLE/Secret Storage Imports)"]
+    MSG["Layer 1c: Messaging Coordinator (DConnMessaging)\nMode A: Public Mesh | Mode B: Private P2P"]
+    NET["Layers 5 & 6: Mesh Networking & BLE Hardware (DConnNetworking)\nBLEMeshEngine (mesh.message) + BLELinkLayer (bleQueue)"]
+    PRIV["Layer 3: Privacy Layer (DConnPrivacy)\nRestrictedAnnouncementPolicy, MetadataPrivacyManager"]
+    SEC["Layer 4: Cryptographic Layer (DConnSecurity)\nNoise XX / X Sessions, Ed25519, Keychain Bridging"]
+    ID["Layer 2: Identity Layer (DConnIdentity)\nDynamicIdentityManager, EpochManager, Transition & Peer Auth"]
 
+    APP --> UI
+    APP --> MSG
+    APP --> NET
+    APP --> PRIV
+    APP --> SEC
+    APP --> ID
     UI --> MSG
+    UI --> PRIV
+    UI --> ID
     MSG --> NET
     MSG --> PRIV
     MSG --> SEC
+    MSG --> ID
     NET --> PRIV
-    NET --> ID
     NET --> SEC
-    NET --> BLE
-    PRIV --> ID
-    SEC --> ID
+    NET --> ID
 ```
 
-*(Logical mapping in `Package.swift`: `DConnApp` → `DConnUI` → `DConnMessaging` → `DConnNetworking` → {`DConnPrivacy`, `DConnSecurity`} → `DConnIdentity`.)*
+### Target Dependency & Isolation Invariants
 
-### Module Inventory & Phase Status
-
-| SwiftPM Target | Directory | Responsibility | Current Phase Status |
-|---|---|---|---|
-| `DConnIdentity` | `DConn/Identity/` | 5-layer identity separation, `EpochManager`, `HMAC-SHA256` pseudonyms, `IdentitySecretStoring`, `IdentityTransitionManager`, `PeerAuthenticationManager` | **Implemented (Isolated Unit Tests Written)** |
-| `DConnSecurity` | `DConn/Security/` | Crypto suite contracts (`Noise XX/X`, `Ed25519`, Keychain invariants) | Phase 0 boundary defined; Noise integration in Phase 1/3 |
-| `DConnPrivacy` | `DConn/Privacy/` | `AnnouncementPrivacyMode` (`ordinary` vs `restricted`), policy engine boundaries | Phase 0 boundary defined; full policy enforcement in Phase 5 |
-| `DConnNetworking` | `DConn/Networking/` | BLE service UUIDs, protocol versioning (`v3`), adapted BitChat `BLELinkLayer` + `BLEMeshEngine` | Phase 0 boundary defined; BLE bring-up in Phase 1–2 |
-| `DConnMessaging` | `DConn/Messaging/` | `CommunicationMode` (`publicMesh` / `privateP2P`), `MessageCoordinator` | Phase 0 boundary defined; modes built in Phase 3 |
-| `DConnUI` / `DConnApp` | `DConn/UI/`, `DConn/App/` | Pure DConn-branded SwiftUI shell, `Info.plist`, minimal BLE entitlements | Phase 0 shell established; full UX in Phase 7 |
+| Logical Layer | SwiftPM Target(s) | Directory | Direct Dependencies | Enforced Boundary Invariant |
+|---|---|---|---|---|
+| **1. Application** | `DConnApp`, `DConnUI`, `DConnMessaging` | `DConn/App/`, `DConn/UI/`, `DConn/Messaging/` | `DConnUI` → `{DConnMessaging, DConnPrivacy, DConnIdentity}`; `DConnMessaging` → `{DConnNetworking, DConnPrivacy, DConnSecurity, DConnIdentity}` | `DConnUI` has **no** dependency on `DConnNetworking` or `CoreBluetooth`, and cannot read raw `DynamicIdentityManager.StorageKeys` secrets (`internal`). `DConnApp` owns one singleton/runtime `DynamicIdentityManager` instance. |
+| **2. Identity** | `DConnIdentity` | `DConn/Identity/` | *(None — pure `Foundation`, `CryptoKit`, `Synchronization`, optional `Security`)* | Zero `CoreBluetooth`, zero `SwiftUI`, zero networking or disk-chat dependencies. |
+| **3. Privacy** | `DConnPrivacy` | `DConn/Privacy/` | `DConnIdentity` | Owns announcement & metadata privacy policies cleanly separated from BLE link mechanics. |
+| **4. Cryptographic** | `DConnSecurity` | `DConn/Security/` | `DConnIdentity` | Owns Noise `XX`/`X` session state & Keychain management (scheduled Phase 1/3). |
+| **5. Mesh Networking & 6. BLE Hardware** | `DConnNetworking` | `DConn/Networking/` | `DConnIdentity`, `DConnPrivacy`, `DConnSecurity` | Adapts BitChat's V3 separation (`BLEMeshEngine` on `mesh.message` vs. `BLELinkLayer` on `bleQueue`); never independently generates or persists identity secrets. |
 
 ---
 
@@ -84,26 +89,26 @@ DConn avoids BitChat's static `PeerID == Trunc8(SHA-256(noiseStaticPublicKey))` 
 When BitChat's BLE stack is integrated in Phases 1–2, DConn retains BitChat's deadlock-free V3 queue hierarchy (`docs/BLE-ARCHITECTURE-V3.md` in `bitchat-reference`) and adds `DConnIdentity`'s non-blocking `Mutex`-backed leaf stores:
 
 ```
-MainActor (UI / ViewModels)
-   └──▶ BLEMeshEngine (serial queue: mesh.message)
-           ├──▶ BLELinkLayer (serial queue: bleQueue) ──▶ CoreBluetooth
-           ├──▶ NoiseSessionManager (serial queue + Mutex)
-           └──▶ DConnIdentity leaf stores (Mutex<State>, never block on BLE/UI)
+MainActor (DConnUI / ViewModels)
+   └──▶ DConnMessaging
+           └──▶ BLEMeshEngine (serial queue: mesh.message)
+                   ├──▶ BLELinkLayer (serial queue: bleQueue) ──▶ CoreBluetooth
+                   ├──▶ NoiseSessionManager (serial queue + Mutex)
+                   └──▶ DConnIdentity leaf stores (Mutex<State>, never block on BLE/UI)
 ```
 
 **Strict Lock Ordering Invariant:** `DConnIdentity` managers (`EpochManager`, `DynamicIdentityManager`, `IdentityTransitionManager`, `PeerAuthenticationManager`) are leaf synchronization domains (`Mutex<State>`). They NEVER call synchronously outward into `BLEMeshEngine`, `BLELinkLayer`, or `@MainActor`. Observer callbacks in `DynamicIdentityManager` are invoked *after* releasing `Mutex` locks so observers cannot deadlock on re-entry.
 
 ---
 
-## 5. Dual Communication Modes over Unified Mesh (Target Design)
+## 5. Application Boundaries (`DConnApp`)
 
-### Mode A: Public Mesh (Phase 3)
-- **Purpose:** Open local/disaster/community broadcast across all reachable mesh nodes.
-- **Pipeline:** Public payload → optional epoch-consistent attribution → controlled TTL flooding (`RelayController`) → duplicate suppression (`MessageDeduplicator`) → GCS history sync (`GossipSyncManager`) → local ephemeral/bounded history.
-
-### Mode B: Private P2P Mesh (Phase 3–4)
-- **Purpose:** End-to-end encrypted, mutually authenticated messaging between two participants across untrusted intermediate relays.
-- **Pipeline:** Peer selected by `IdentityFingerprint` → resolve active `NetworkPresenceID` (or initiate discovery via recognition tag / Noise `XX` handshake) → verify `IdentityTransitionProof` bound to Noise `XX` handshake hash `h` → encrypt `PrivateMessagePacket` inside `NoiseSession` (`ChaCha20-Poly1305`) → forward padded packet through relays (`TTL - 1`) → recipient decrypts, verifies, and emits encrypted delivery/read receipt.
+Verified configuration in [Info.plist](DConn/App/Supporting/Info.plist) and [DConn.entitlements](DConn/App/Supporting/DConn.entitlements):
+- **Branding:** Pure DConn identifiers (`org.dconn.mesh`, display name `DConn`, URL scheme `dconn`), zero BitChat strings.
+- **Offline Posture:** No push notifications (`aps-environment` absent), no internet relay entitlements, no analytics or telemetry SDKs.
+- **Permissions:** Only `NSBluetoothAlwaysUsageDescription`, `NSBluetoothPeripheralUsageDescription`, and background modes `bluetooth-central` / `bluetooth-peripheral`.
+- **Keychain Group:** Minimal single app group `$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)`.
+- **Single Identity Ownership:** `DConnApp` delegates all identity provisioning to one runtime-owned `DynamicIdentityManager` instance rather than ad-hoc creation in views.
 
 ---
 

@@ -46,7 +46,10 @@ public final class InMemoryIdentitySecretStore: IdentitySecretStoring, Sendable 
     private struct State: Sendable {
         var storage: [String: Data] = [:]
         var simulatedReadFailure: SecretStoreReadResult?
+        var simulatedReadFailureKeys: Set<String>?
         var simulatedSaveFailure: SecretStoreSaveResult?
+        var simulatedSaveFailureKeys: Set<String>?
+        var simulatedDeleteFailure = false
         var simulatedDeleteAllResult = true
     }
 
@@ -54,12 +57,22 @@ public final class InMemoryIdentitySecretStore: IdentitySecretStoring, Sendable 
 
     public init() {}
 
-    public func setSimulatedReadFailure(_ failure: SecretStoreReadResult?) {
-        state.withLock { $0.simulatedReadFailure = failure }
+    public func setSimulatedReadFailure(_ failure: SecretStoreReadResult?, forKeys keys: Set<String>? = nil) {
+        state.withLock {
+            $0.simulatedReadFailure = failure
+            $0.simulatedReadFailureKeys = keys
+        }
     }
 
-    public func setSimulatedSaveFailure(_ failure: SecretStoreSaveResult?) {
-        state.withLock { $0.simulatedSaveFailure = failure }
+    public func setSimulatedSaveFailure(_ failure: SecretStoreSaveResult?, forKeys keys: Set<String>? = nil) {
+        state.withLock {
+            $0.simulatedSaveFailure = failure
+            $0.simulatedSaveFailureKeys = keys
+        }
+    }
+
+    public func setSimulatedDeleteFailure(_ failed: Bool) {
+        state.withLock { $0.simulatedDeleteFailure = failed }
     }
 
     public func setSimulatedDeleteAllResult(_ result: Bool) {
@@ -72,7 +85,8 @@ public final class InMemoryIdentitySecretStore: IdentitySecretStoring, Sendable 
 
     public func readSecret(forKey key: String) -> SecretStoreReadResult {
         state.withLock { state in
-            if let failure = state.simulatedReadFailure {
+            if let failure = state.simulatedReadFailure,
+               state.simulatedReadFailureKeys?.contains(key) ?? true {
                 return failure
             }
             if let value = state.storage[key] {
@@ -84,7 +98,8 @@ public final class InMemoryIdentitySecretStore: IdentitySecretStoring, Sendable 
 
     public func saveSecret(_ data: Data, forKey key: String) -> SecretStoreSaveResult {
         state.withLock { state in
-            if let failure = state.simulatedSaveFailure {
+            if let failure = state.simulatedSaveFailure,
+               state.simulatedSaveFailureKeys?.contains(key) ?? true {
                 return failure
             }
             state.storage[key] = Data(data)
@@ -95,7 +110,10 @@ public final class InMemoryIdentitySecretStore: IdentitySecretStoring, Sendable 
     @discardableResult
     public func deleteSecret(forKey key: String) -> Bool {
         state.withLock { state in
-            state.storage.removeValue(forKey: key)
+            guard !state.simulatedDeleteFailure else { return false }
+            if var old = state.storage.removeValue(forKey: key) {
+                IdentityDerivationService.zeroBytes(&old)
+            }
             return true
         }
     }
@@ -103,8 +121,12 @@ public final class InMemoryIdentitySecretStore: IdentitySecretStoring, Sendable 
     @discardableResult
     public func deleteAllSecrets() -> Bool {
         state.withLock { state in
-            guard state.simulatedDeleteAllResult else { return false }
-            state.storage.removeAll()
+            guard state.simulatedDeleteAllResult && !state.simulatedDeleteFailure else { return false }
+            for key in Array(state.storage.keys) {
+                if var value = state.storage.removeValue(forKey: key) {
+                    IdentityDerivationService.zeroBytes(&value)
+                }
+            }
             return true
         }
     }
@@ -154,7 +176,7 @@ public final class KeychainIdentitySecretStore: IdentitySecretStoring, Sendable 
             return .notFound
         case errSecInteractionNotAllowed, errSecAuthFailed:
             return .temporarilyUnavailable
-        case -34018: // errSecMissingEntitlement
+        case -34018, errSecNotAvailable:
             return .accessDenied
         default:
             return .platformError(Int32(status))
@@ -162,24 +184,23 @@ public final class KeychainIdentitySecretStore: IdentitySecretStoring, Sendable 
     }
 
     public func saveSecret(_ data: Data, forKey key: String) -> SecretStoreSaveResult {
-        var query = baseQuery(forKey: key)
-        query[kSecValueData as String] = data
-        query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-
-        let addStatus = SecItemAdd(query as CFDictionary, nil)
-        if addStatus == errSecSuccess {
-            return .success
+        // Prefer atomic update first (single XPC call on rotation/metadata updates).
+        let matchQuery = baseQuery(forKey: key)
+        let attributesToUpdate: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        ]
+        var status = SecItemUpdate(matchQuery as CFDictionary, attributesToUpdate as CFDictionary)
+        if status == errSecItemNotFound {
+            var addQuery = matchQuery
+            addQuery[kSecValueData as String] = data
+            addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            status = SecItemAdd(addQuery as CFDictionary, nil)
+            if status == errSecDuplicateItem {
+                status = SecItemUpdate(matchQuery as CFDictionary, attributesToUpdate as CFDictionary)
+            }
         }
-        if addStatus == errSecDuplicateItem {
-            let matchQuery = baseQuery(forKey: key)
-            let attributesToUpdate: [String: Any] = [
-                kSecValueData as String: data,
-                kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            ]
-            let updateStatus = SecItemUpdate(matchQuery as CFDictionary, attributesToUpdate as CFDictionary)
-            return mapSaveStatus(updateStatus)
-        }
-        return mapSaveStatus(addStatus)
+        return mapSaveStatus(status)
     }
 
     @discardableResult
@@ -190,8 +211,41 @@ public final class KeychainIdentitySecretStore: IdentitySecretStoring, Sendable 
 
     @discardableResult
     public func deleteAllSecrets() -> Bool {
-        let status = SecItemDelete(baseQuery(forKey: nil) as CFDictionary)
-        return status == errSecSuccess || status == errSecItemNotFound
+        var deletedAll = true
+
+        // Enumerate service items first so macOS Keychain never stops after deleting one item.
+        var searchQuery = baseQuery(forKey: nil)
+        searchQuery[kSecMatchLimit as String] = kSecMatchLimitAll
+        searchQuery[kSecReturnAttributes as String] = true
+
+        var inventory: AnyObject?
+        let searchStatus = SecItemCopyMatching(searchQuery as CFDictionary, &inventory)
+        switch searchStatus {
+        case errSecSuccess:
+            guard let items = inventory as? [[String: Any]] else {
+                deletedAll = false
+                break
+            }
+            for item in items {
+                var itemQuery = baseQuery(forKey: item[kSecAttrAccount as String] as? String)
+                if let itemGroup = item[kSecAttrAccessGroup as String] as? String, !itemGroup.isEmpty {
+                    itemQuery[kSecAttrAccessGroup as String] = itemGroup
+                }
+                let status = SecItemDelete(itemQuery as CFDictionary)
+                if status != errSecSuccess && status != errSecItemNotFound {
+                    deletedAll = false
+                }
+            }
+        case errSecItemNotFound:
+            break
+        default:
+            deletedAll = false
+        }
+
+        // Authoritative service-wide sweep as belt-and-suspenders.
+        let bulkStatus = SecItemDelete(baseQuery(forKey: nil) as CFDictionary)
+        let bulkSuccess = bulkStatus == errSecSuccess || bulkStatus == errSecItemNotFound
+        return deletedAll && bulkSuccess
     }
 
     private func mapSaveStatus(_ status: OSStatus) -> SecretStoreSaveResult {
@@ -200,7 +254,7 @@ public final class KeychainIdentitySecretStore: IdentitySecretStoring, Sendable 
             return .success
         case errSecInteractionNotAllowed, errSecAuthFailed:
             return .temporarilyUnavailable
-        case -34018:
+        case -34018, errSecNotAvailable:
             return .accessDenied
         default:
             return .platformError(Int32(status))

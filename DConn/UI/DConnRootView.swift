@@ -8,7 +8,6 @@
 
 import DConnIdentity
 import DConnMessaging
-import DConnNetworking
 import DConnPrivacy
 
 #if canImport(SwiftUI)
