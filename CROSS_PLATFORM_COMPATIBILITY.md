@@ -122,8 +122,8 @@ Preserve existing modular folders (`DConn/Identity`, `DConn/Security`, `DConn/Pr
   - Verify `swift build` on core library targets (`DConnIdentity`, `DConnSecurity`, `DConnPrivacy`, `DConnNetworking`, `DConnMessaging`) and `swift test --filter DConnIdentityTests` execute and pass cleanly on Windows 11 with zero Xcode/CoreBluetooth/SwiftUI/Keychain dependencies.
 - **Task 6 (macOS & iOS Compatibility Check):**
   - Ensure all Apple targets (`DConnApple`, `DConnUI`, `DConnApp`), `#Preview`, Keychain (`SecItem*`), and Phase 1 `Info.plist`/entitlements remain intact and build cleanly on macOS CI (`macos-15` + Xcode 16+).
-- **Task 7 (GitHub Actions Workflows):**
-  - `.github/workflows/windows.yml` (`windows-latest`): installs Swift 6.x (`swift-actions/setup-swift` / Visual Studio Developer environment), builds cross-platform core targets, runs cross-platform Swift tests (`DConnIdentityTests`), and runs the independent Python vector cross-verification check.
-  - `.github/workflows/macos.yml` (`macos-15`): selects Xcode 16+, verifies untouched `bitchat-reference` baseline (optional separate job/step), builds all native Apple SwiftPM targets + verifies SwiftUI / Keychain / CoreBluetooth availability (`xcodebuild` iOS simulator generic platform build check), runs `swift test`, keeping **physical BLE device testing explicitly manual**.
+- **Task 7 (GitHub Actions Workflows — PASSED on `0f8907d`):**
+  - `.github/workflows/windows.yml` (`windows-latest` + `winget` Swift 6.4.4 + MSVC): **PASSED** (`swift build --product DConnCore`, `swift build`, `75/75` Swift tests, `DConnApp.exe`, `verify_vectors.py`).
+  - `.github/workflows/macos.yml` (`macos-15` + Xcode 16.4 / Swift 6.1.2): **PASSED** (`swift build`, `75/75` Swift tests under native Apple `CryptoKit`, `xcodebuild` iOS 18+ builds for `DConnApple` & `DConnUI`, `bitchat-reference` `BitFoundation` tests, `verify_vectors.py`), keeping **physical BLE device testing explicitly manual**.
 - **Task 8 (Documentation):**
   - Create [`DEVELOPMENT_SETUP_WINDOWS.md`](DEVELOPMENT_SETUP_WINDOWS.md) and [`DEVELOPMENT_SETUP_MACOS.md`](DEVELOPMENT_SETUP_MACOS.md), and update `CROSS_PLATFORM_COMPATIBILITY.md` (with actual post-build observed statuses!) + [`TESTING.md`](TESTING.md).

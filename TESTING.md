@@ -8,11 +8,11 @@
 
 | Category | Test Suite / Target | Status | Scope |
 |---|---|---|---|
-| **Original BitChat Baseline** | `bitchat-reference` branch (`swift test` + `xcodebuild`) | Pending macOS execution | Verify upstream baseline tests pass unmodified on macOS/Xcode |
-| **Dynamic Identity Unit Tests** | `Tests/DConnIdentityTests/` (`47` tests) | **Passed on WSL 2 Swift 6.4.4** (`macOS` pending) | `EpochManager`, `IdentityDerivationService`, `DynamicIdentityManager`, `IdentityTransitionManager`, `PeerAuthenticationManager` |
-| **Core Wire & Privacy Unit Tests** | `Tests/DConnPrivacyTests/` (`5`), `DConnNetworkingTests/` (`8`) | **Passed on WSL 2 Swift 6.4.4** (`macOS` pending) | `DConnMessagePadding`, `DConnRestrictedAnnouncement`, `MetadataPrivacyManager`, `PassiveObserverEvaluationTests` (`B0` vs `DConn v3`), `DConnPacketCodec` v1/v2/v3, MTU fragmentation, `DConnRelayPolicy` |
-| **Core Security & Messaging Tests** | `Tests/DConnSecurityTests/` (`10`), `DConnMessagingTests/` (`5`) | **Passed on WSL 2 Swift 6.4.4** (`macOS` pending) | `DConnNoisePayloadCodec` (`0x01`..`0x26`), `DConnNoiseEngine` (`Noise_XX`/`X`, 1024-nonce replay, `handshakeHash` binding), `DConnMeshNode` 3-node multi-hop + rotation |
-| **Live BLE & Multi-Device Mesh** | Planned (`CoreBluetooth` in `DConnApple` + 2–3 physical iPhones) | Gated on Phase 0 macOS closure (`Phase 1–3`) | Discovery, packet exchange, 3-hop chain `A -> B -> C`, physical Keychain & background modes |
+| **Original BitChat Baseline** | `bitchat-reference` branch (`BitFoundation` tests) | **PASSED on `macos-15` CI** | Upstream baseline `BitFoundation` tests verified unmodified on macOS/Xcode |
+| **Dynamic Identity Unit Tests** | `Tests/DConnIdentityTests/` (`47` tests) | **PASSED on `macos-15` CI, `windows-latest` CI, & WSL 2** | `EpochManager`, `IdentityDerivationService`, `DynamicIdentityManager`, `IdentityTransitionManager`, `PeerAuthenticationManager` |
+| **Core Wire & Privacy Unit Tests** | `Tests/DConnPrivacyTests/` (`5`), `DConnNetworkingTests/` (`8`) | **PASSED on `macos-15` CI, `windows-latest` CI, & WSL 2** | `DConnMessagePadding`, `DConnRestrictedAnnouncement`, `MetadataPrivacyManager`, `PassiveObserverEvaluationTests` (`B0` vs `DConn v3`), `DConnPacketCodec` v1/v2/v3, MTU fragmentation, `DConnRelayPolicy` |
+| **Core Security & Messaging Tests** | `Tests/DConnSecurityTests/` (`10`), `DConnMessagingTests/` (`5`) | **PASSED on `macos-15` CI, `windows-latest` CI, & WSL 2** | `DConnNoisePayloadCodec` (`0x01`..`0x26`), `DConnNoiseEngine` (`Noise_XX`/`X`, 1024-nonce replay, `handshakeHash` binding), `DConnMeshNode` 3-node multi-hop + rotation |
+| **Live BLE & Multi-Device Mesh** | Planned (`CoreBluetooth` in `DConnApple` + 2–3 physical iPhones) | Phase 0 CI complete; physical radio test requires 2–3 iPhones | Discovery, packet exchange, 3-hop chain `A -> B -> C`, physical Keychain & background modes |
 
 ---
 

@@ -1,6 +1,6 @@
 # DConn System Architecture
 
-**Status:** Phase 0 Source/Audit/Portability & `DConnCore` Noise/Mesh Engine Complete (`PHASE 0 — AWAITING MACOS VALIDATION`)  
+**Status:** `PHASE 0 — COMPLETE` (`DConnCore` Noise/Mesh Engine & Apple/Windows CI Verified; Ready for Phase 1 `CoreBluetooth`)  
 **Target Platform:** iOS 18+ Native Application (Swift 6, SwiftUI, CoreBluetooth, CryptoKit, Apple Keychain); Cross-Platform `DConnCore` portability targeting Windows 11 & macOS 15+  
 **Upstream Reference:** BitChat (`permissionlesstech/bitchat`, commit `18cfe41e06418dd5aec1818c29a17c765a8dd5de` on branch `bitchat-reference`)
 
