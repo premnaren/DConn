@@ -10,7 +10,7 @@ on:
 jobs:
   windows-core:
     name: Build & Test DConnCore on Windows
-    runs-on: windows-latest
+    runs-on: windows-2022
 
     steps:
       - name: Checkout repository
