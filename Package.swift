@@ -1,0 +1,116 @@
+// swift-tools-version: 6.0
+
+import PackageDescription
+
+let package = Package(
+    name: "DConn",
+    defaultLocalization: "en",
+    platforms: [
+        .iOS(.v18),
+        .macOS(.v15)
+    ],
+    products: [
+        .library(
+            name: "DConnIdentity",
+            targets: ["DConnIdentity"]
+        ),
+        .library(
+            name: "DConnSecurity",
+            targets: ["DConnSecurity"]
+        ),
+        .library(
+            name: "DConnPrivacy",
+            targets: ["DConnPrivacy"]
+        ),
+        .library(
+            name: "DConnNetworking",
+            targets: ["DConnNetworking"]
+        ),
+        .library(
+            name: "DConnMessaging",
+            targets: ["DConnMessaging"]
+        ),
+        .library(
+            name: "DConnUI",
+            targets: ["DConnUI"]
+        ),
+        .executable(
+            name: "DConnApp",
+            targets: ["DConnApp"]
+        )
+    ],
+    targets: [
+        // Layer 2: Dynamic & Long-Term Identity (zero BLE/UI dependencies)
+        .target(
+            name: "DConnIdentity",
+            path: "DConn/Identity"
+        ),
+        // Layer 4: Cryptographic Session & Key Management boundaries
+        .target(
+            name: "DConnSecurity",
+            dependencies: ["DConnIdentity"],
+            path: "DConn/Security"
+        ),
+        // Layer 3: Privacy Policies & Metadata Protection boundaries
+        .target(
+            name: "DConnPrivacy",
+            dependencies: ["DConnIdentity"],
+            path: "DConn/Privacy"
+        ),
+        // Layer 5 & 6: Mesh Networking & BLE Hardware Integration boundaries
+        .target(
+            name: "DConnNetworking",
+            dependencies: [
+                "DConnIdentity",
+                "DConnPrivacy",
+                "DConnSecurity"
+            ],
+            path: "DConn/Networking"
+        ),
+        // Messaging Coordinator & Mode Boundaries (Public Mesh / Private P2P)
+        .target(
+            name: "DConnMessaging",
+            dependencies: [
+                "DConnIdentity",
+                "DConnPrivacy",
+                "DConnSecurity",
+                "DConnNetworking"
+            ],
+            path: "DConn/Messaging"
+        ),
+        // Layer 1 (Presentation): SwiftUI Views
+        .target(
+            name: "DConnUI",
+            dependencies: [
+                "DConnIdentity",
+                "DConnPrivacy",
+                "DConnNetworking",
+                "DConnMessaging"
+            ],
+            path: "DConn/UI"
+        ),
+        // Layer 1 (Application Entry): App Shell & Wiring
+        .executableTarget(
+            name: "DConnApp",
+            dependencies: [
+                "DConnIdentity",
+                "DConnSecurity",
+                "DConnPrivacy",
+                "DConnNetworking",
+                "DConnMessaging",
+                "DConnUI"
+            ],
+            path: "DConn/App",
+            exclude: [
+                "Supporting"
+            ]
+        ),
+        // Isolated Unit Tests for Dynamic Identity Layer
+        .testTarget(
+            name: "DConnIdentityTests",
+            dependencies: ["DConnIdentity"],
+            path: "Tests/DConnIdentityTests"
+        )
+    ],
+    swiftLanguageModes: [.v6]
+)

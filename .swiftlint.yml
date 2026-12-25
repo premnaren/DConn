@@ -1,0 +1,14 @@
+excluded:
+  - .build
+  - .build-perf
+  - .swiftpm
+  - .DerivedData
+  - DerivedData
+  - build
+  - reference
+
+disabled_rules:
+  - line_length
+  - identifier_name
+  - trailing_whitespace
+  - todo

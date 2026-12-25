@@ -1,0 +1,39 @@
+# Xcode & SwiftPM
+.build/
+.build-perf/
+.swiftpm/
+.DerivedData/
+DerivedData/
+build/
+*.xcodeproj/xcuserdata/
+*.xcworkspace/xcuserdata/
+*.moved-aside
+*.pbxuser
+*.mode1v3
+*.mode2v3
+*.perspectivev3
+*.xccheckout
+*.ipa
+*.dSYM.zip
+*.dSYM
+
+# Secrets / Local Config
+Configs/Local.xcconfig
+*.p12
+*.mobileprovision
+
+# Reference worktrees
+reference/
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Python / Research Simulation artifacts
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
