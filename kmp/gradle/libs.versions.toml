@@ -7,6 +7,8 @@ kotlinxSerialization = "1.8.1"
 androidxCoreKtx = "1.18.0"
 androidxActivityCompose = "1.13.0"
 androidxComposeBom = "2026.03.01"
+bouncycastle = "1.78.1"
+jna = "5.15.0"
 junit = "4.13.2"
 
 [libraries]
@@ -21,6 +23,9 @@ androidx-compose-material3 = { group = "androidx.compose.material3", name = "mat
 androidx-compose-ui = { group = "androidx.compose.ui", name = "ui" }
 androidx-compose-ui-tooling-preview = { group = "androidx.compose.ui", name = "ui-tooling-preview" }
 androidx-compose-ui-tooling = { group = "androidx.compose.ui", name = "ui-tooling" }
+bouncycastle-prov = { module = "org.bouncycastle:bcprov-jdk18on", version.ref = "bouncycastle" }
+jna = { module = "net.java.dev.jna:jna", version.ref = "jna" }
+jna-platform = { module = "net.java.dev.jna:jna-platform", version.ref = "jna" }
 junit = { module = "junit:junit", version.ref = "junit" }
 
 [plugins]
