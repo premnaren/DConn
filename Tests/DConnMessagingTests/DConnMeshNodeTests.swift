@@ -50,7 +50,8 @@ struct DConnMeshNodeTests {
                 switch charlieResult {
                 case .noiseHandshakeProgressed(let reply, _),
                      .transitionProofAccepted(_, let reply),
-                     .privateMessageReceived(_, let reply):
+                     .privateMessageReceived(_, let reply),
+                     .verificationChallengeProcessed(_, let reply):
                     backToAlice.append(contentsOf: reply)
                 default:
                     break
@@ -80,7 +81,8 @@ struct DConnMeshNodeTests {
                 switch aliceResult {
                 case .noiseHandshakeProgressed(let reply, _),
                      .transitionProofAccepted(_, let reply),
-                     .privateMessageReceived(_, let reply):
+                     .privateMessageReceived(_, let reply),
+                     .verificationChallengeProcessed(_, let reply):
                     forwardToCharlie.append(contentsOf: reply)
                 default:
                     break
@@ -193,6 +195,20 @@ struct DConnMeshNodeTests {
             // Delivered receipt back across Bob succeeded using Alice's rotated wireID!
         } else {
             Issue.record("Expected post-rotation dm2 receipt to reach Charlie")
+        }
+
+        // 7. Out-of-band key verification (.sessionAuthenticated -> .outOfBandVerified) & read receipts across BobRelay.
+        let verifyFrames = try alice.initiateOutOfBandVerification(with: charlieLongTerm.fingerprint)
+        deliverChainFromAliceToCharlie(verifyFrames)
+        let verifiedCharlie = try #require(alice.knownPeerSummaries().first)
+        #expect(verifiedCharlie.trustTier == .outOfBandVerified)
+
+        let readFrames = try alice.sendReadReceipt(forMessageID: dm2.id, to: charlieLongTerm.fingerprint)
+        deliverChainFromAliceToCharlie(readFrames)
+        if case .read? = charlie.recordedPrivateMessages().first(where: { $0.id == dm2.id })?.deliveryState {
+            // Expected read receipt applied cleanly on sender thread.
+        } else {
+            Issue.record("Expected post-rotation dm2 to transition to .read")
         }
     }
 }
