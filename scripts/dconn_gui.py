@@ -188,7 +188,7 @@ class DConnDesktopApp:
         wsl_cmd = (
             "cd /mnt/c" + repo_root[2:].replace("\\", "/") +
             " && export PATH=\"$HOME/.local/share/swift-toolchains/6.4.4/usr/bin:$PATH\" && "
-            "swift run --scratch-path \"$HOME/.cache/dconn-wsl-build\" DConnApp --interactive"
+            "stdbuf -oL -eL swift run --scratch-path \"$HOME/.cache/dconn-wsl-build\" DConnApp --interactive"
         )
         try:
             self.proc = subprocess.Popen(
