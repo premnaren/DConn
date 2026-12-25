@@ -1,0 +1,61 @@
+{
+  "schemaVersion": 1,
+  "identityVectors": [
+    {
+      "ki": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "epoch": 0,
+      "e8": "0000000000000000",
+      "id": "97f2744899ac647352bd44f14bfdef26",
+      "wireID": "a61dc2dcf366b869"
+    },
+    {
+      "ki": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "epoch": 1,
+      "e8": "0000000000000001",
+      "id": "ea122fe2d25d32b34e832364ee8a5b85",
+      "wireID": "257d823cf862380b"
+    },
+    {
+      "ki": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "epoch": 100,
+      "e8": "0000000000000064",
+      "id": "d4f754516c1f52483e76fc54620dfdc1",
+      "wireID": "936b4ca8fea137db"
+    },
+    {
+      "ki": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "epoch": 101,
+      "e8": "0000000000000065",
+      "id": "18afb324d296af000756ee245edefec0",
+      "wireID": "f44191f70ab031e2"
+    },
+    {
+      "ki": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "epoch": 495555,
+      "e8": "0000000000078fc3",
+      "id": "5c4bf15299d395150e471bd9e34ce429",
+      "wireID": "672efd0a85c7f5b0"
+    },
+    {
+      "ki": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "epoch": 4294967303,
+      "e8": "0000000100000007",
+      "id": "66d978d460cc1812c9591ded97978871",
+      "wireID": "c1b201e9b1eb1c6f"
+    },
+    {
+      "ki": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+      "epoch": 100,
+      "e8": "0000000000000064",
+      "id": "c33bcd8c455ae5d969ee07c8adc131ae",
+      "wireID": "2dfdb8da3423add8"
+    }
+  ],
+  "transitionAndTagVectors": {
+    "challengeContextHex": "f94774386f5ca4a68e77b9c59654599064f2c2bd3cd0ba0a11c8748d15bbafba",
+    "transitionPreimageSha256Hex": "ddfde5fafdbdeddc1d09c99ae6b0d8861b1ca9569d9da346651b09b11a3f7dea",
+    "recognitionKeyHex": "5835f9af5f3124f56735f85b50a05607f8a9f2f7aafbea569d7699ea6db4eaf1",
+    "tagABHex": "2acb0a12c53facc4",
+    "tagBAHex": "3f02d74cf5ad586e"
+  }
+}

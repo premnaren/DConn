@@ -1,0 +1,58 @@
+name: DConn KMP CI (Android & Windows Desktop)
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'kmp/**'
+      - 'test-vectors/**'
+      - 'scripts/verify_vectors.py'
+      - '.github/workflows/kmp.yml'
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  kmp-shared-and-windows:
+    name: KMP Shared & Windows Desktop (JVM)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Run KMP shared desktop & windowsApp tests
+        working-directory: kmp
+        run: .\gradlew.bat :shared:desktopTest :windowsApp:desktopTest :windowsApp:compileKotlinDesktop --no-daemon
+
+      - name: Set up Python & run independent vector oracle
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Verify reference vectors
+        run: python scripts/verify_vectors.py
+
+  kmp-android:
+    name: KMP Android App & Host Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Run shared Android host unit tests & assemble KMP Android debug APK
+        working-directory: kmp
+        run: ./gradlew :shared:testAndroidHostTest :androidApp:assembleDebug --no-daemon
+
+      - name: Upload KMP Android Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: dconn-kmp-android-debug
+          path: kmp/androidApp/build/outputs/apk/debug/androidApp-debug.apk
