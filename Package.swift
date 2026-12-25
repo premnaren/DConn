@@ -145,6 +145,46 @@ let package = Package(
                 .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.windows, .linux]))
             ],
             path: "Tests/DConnIdentityTests"
+        ),
+        .testTarget(
+            name: "DConnPrivacyTests",
+            dependencies: [
+                "DConnPrivacy",
+                "DConnIdentity",
+                .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.windows, .linux]))
+            ],
+            path: "Tests/DConnPrivacyTests"
+        ),
+        .testTarget(
+            name: "DConnNetworkingTests",
+            dependencies: [
+                "DConnNetworking",
+                "DConnPrivacy",
+                "DConnSecurity",
+                "DConnIdentity",
+                .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.windows, .linux]))
+            ],
+            path: "Tests/DConnNetworkingTests"
+        ),
+        .testTarget(
+            name: "DConnSecurityTests",
+            dependencies: [
+                "DConnSecurity",
+                "DConnIdentity",
+                .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.windows, .linux]))
+            ],
+            path: "Tests/DConnSecurityTests"
+        ),
+        .testTarget(
+            name: "DConnMessagingTests",
+            dependencies: [
+                "DConnMessaging",
+                "DConnNetworking",
+                "DConnPrivacy",
+                "DConnSecurity",
+                "DConnIdentity"
+            ],
+            path: "Tests/DConnMessagingTests"
         )
     ],
     swiftLanguageModes: [.v6]
