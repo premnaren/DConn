@@ -1,0 +1,54 @@
+name: DConn Apple CI (macOS & iOS SDK)
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  macos-and-ios:
+    name: Build Apple Targets & Run Tests on macOS
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository (with full branches for bitchat-reference check)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Select latest available Xcode 16+ toolchain
+        run: |
+          LATEST_XCODE=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$LATEST_XCODE" ]; then
+            sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
+          fi
+          xcodebuild -version
+          swift --version
+
+      - name: Build native Apple SwiftPM package (macOS)
+        run: swift build
+
+      - name: Run DConnIdentity Swift Testing suite (macOS CryptoKit)
+        run: swift test --filter DConnIdentityTests
+
+      - name: Validate iOS 18+ platform compilation (DConnUI, DConnApple, CoreBluetooth/Security readiness)
+        run: |
+          xcodebuild -list
+          xcodebuild build -scheme DConnApple -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO
+          xcodebuild build -scheme DConnUI -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO
+
+      - name: Verify BitChat reference baseline untouched and passing (BitFoundation)
+        run: |
+          if git rev-parse --verify bitchat-reference >/dev/null 2>&1; then
+            git worktree add reference/bitchat bitchat-reference
+            (cd reference/bitchat && swift test --parallel --package-path localPackages/BitFoundation)
+            git worktree remove --force reference/bitchat
+          fi
+
+      - name: Verify independent reference vectors and storage separation
+        run: python3 scripts/verify_vectors.py
+
+  # Physical two-iPhone CoreBluetooth BLE communication cannot be simulated in GitHub Actions
+  # and remains an explicit manual validation requirement using iOS 18+ hardware (TESTING.md).

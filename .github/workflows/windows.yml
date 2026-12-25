@@ -1,0 +1,48 @@
+name: DConn Windows CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  windows-core:
+    name: Build & Test DConnCore on Windows
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Initialize MSVC Developer Environment
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Set up Swift 6
+        uses: swift-actions/setup-swift@v3
+        with:
+          swift-version: '6.0'
+
+      - name: Check Swift version
+        run: swift --version
+
+      - name: Build DConnCore targets (no SwiftUI / CoreBluetooth / Keychain / Xcode)
+        run: swift build --product DConnCore
+
+      - name: Build full Windows package (non-Apple guards)
+        run: swift build
+
+      - name: Run DConnIdentity Swift Testing suite
+        run: swift test --filter DConnIdentityTests
+
+      - name: Verify headless DConnApp CLI self-check
+        run: swift run DConnApp
+
+      - name: Set up Python for independent vector and boundary check
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Verify cryptographic reference vectors, fairness & boundary hygiene
+        run: python scripts/verify_vectors.py

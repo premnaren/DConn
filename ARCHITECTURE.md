@@ -1,7 +1,7 @@
 # DConn System Architecture
 
-**Status:** Phase 0 Audit & Hardening In Progress (macOS/Xcode validation pending)  
-**Target Platform:** iOS 18+ (Swift 6, SwiftUI, CoreBluetooth, CryptoKit, Apple Keychain), macOS 15+ SwiftPM testability  
+**Status:** Phase 0 Source/Audit/Portability Complete (`PHASE 0 — AWAITING MACOS & WINDOWS TOOLCHAIN VALIDATION`)  
+**Target Platform:** iOS 18+ Native Application (Swift 6, SwiftUI, CoreBluetooth, CryptoKit, Apple Keychain); Cross-Platform `DConnCore` portability targeting Windows 11 & macOS 15+  
 **Upstream Reference:** BitChat (`permissionlesstech/bitchat`, commit `18cfe41e06418dd5aec1818c29a17c765a8dd5de` on branch `bitchat-reference`)
 
 ---
@@ -18,21 +18,23 @@ DConn is an offline-first, decentralized Bluetooth Low Energy (BLE) mesh messeng
 
 ---
 
-## 2. Six-Layer Logical Architecture Mapped to Seven SwiftPM Targets
+## 2. Six-Layer Logical Architecture Mapped Across `DConnCore`, `DConnApple`, & SwiftPM Targets
 
-DConn separates **six logical architectural layers**, mapped cleanly onto **seven SwiftPM production targets** (plus isolated test targets) in [Package.swift](Package.swift) so that presentation (`DConnUI`), app lifecycle (`DConnApp`), and messaging orchestration (`DConnMessaging`) maintain strict compile-time boundaries:
+DConn separates **six logical architectural layers**, organized cleanly in [Package.swift](Package.swift) into cross-platform core modules (exported via **`DConnCore`**) and Apple-only platform/presentation modules (**`DConnApple`**, **`DConnUI`**, **`DConnApp`**):
 
 ```mermaid
 flowchart TD
-    APP["Layer 1a: Application Entry (DConnApp)\nLifecycle, Single Identity Runtime Owner, Permissions"]
-    UI["Layer 1b: Presentation UI (DConnUI)\nSwiftUI Screens (Zero BLE/Secret Storage Imports)"]
-    MSG["Layer 1c: Messaging Coordinator (DConnMessaging)\nMode A: Public Mesh | Mode B: Private P2P"]
-    NET["Layers 5 & 6: Mesh Networking & BLE Hardware (DConnNetworking)\nBLEMeshEngine (mesh.message) + BLELinkLayer (bleQueue)"]
-    PRIV["Layer 3: Privacy Layer (DConnPrivacy)\nRestrictedAnnouncementPolicy, MetadataPrivacyManager"]
-    SEC["Layer 4: Cryptographic Layer (DConnSecurity)\nNoise XX / X Sessions, Ed25519, Keychain Bridging"]
-    ID["Layer 2: Identity Layer (DConnIdentity)\nDynamicIdentityManager, EpochManager, Transition & Peer Auth"]
+    APP["Layer 1a: Application Entry (DConnApp)\nSwiftUI App on Apple | Headless Core Diagnostic CLI off-Apple"]
+    UI["Layer 1b: Presentation UI (DConnUI — Apple-Only)\nSwiftUI Screens + #Preview (Zero BLE/Secret Storage Imports)"]
+    APPLE["Apple Platform Adapters (DConnApple — Apple-Only)\nKeychainIdentitySecretStore | Future CoreBluetooth & Lifecycle Host"]
+    MSG["Layer 1c: Messaging Coordinator (DConnMessaging — DConnCore)\nMode A: Public Mesh | Mode B: Private P2P"]
+    NET["Layers 5 & 6: Mesh Networking & Core Protocol (DConnNetworking — DConnCore)\nCore Protocol, Framing & Scheduling (Zero CoreBluetooth Import)"]
+    PRIV["Layer 3: Privacy Layer (DConnPrivacy — DConnCore)\nRestrictedAnnouncementPolicy, MetadataPrivacyManager"]
+    SEC["Layer 4: Cryptographic Layer (DConnSecurity — DConnCore)\nNoise XX / X Protocol Abstractions & Security Invariants"]
+    ID["Layer 2: Identity Layer (DConnIdentity — DConnCore)\nDynamicIdentityManager, EpochManager, Transition & Peer Auth"]
 
     APP --> UI
+    APP --> APPLE
     APP --> MSG
     APP --> NET
     APP --> PRIV
@@ -41,6 +43,11 @@ flowchart TD
     UI --> MSG
     UI --> PRIV
     UI --> ID
+    APPLE --> MSG
+    APPLE --> NET
+    APPLE --> PRIV
+    APPLE --> SEC
+    APPLE --> ID
     MSG --> NET
     MSG --> PRIV
     MSG --> SEC
@@ -52,13 +59,14 @@ flowchart TD
 
 ### Target Dependency & Isolation Invariants
 
-| Logical Layer | SwiftPM Target(s) | Directory | Direct Dependencies | Enforced Boundary Invariant |
+| Logical Layer / Group | SwiftPM Target(s) | Directory | Direct Dependencies | Enforced Boundary Invariant |
 |---|---|---|---|---|
-| **1. Application** | `DConnApp`, `DConnUI`, `DConnMessaging` | `DConn/App/`, `DConn/UI/`, `DConn/Messaging/` | `DConnUI` → `{DConnMessaging, DConnPrivacy, DConnIdentity}`; `DConnMessaging` → `{DConnNetworking, DConnPrivacy, DConnSecurity, DConnIdentity}` | `DConnUI` has **no** dependency on `DConnNetworking` or `CoreBluetooth`, and cannot read raw `DynamicIdentityManager.StorageKeys` secrets (`internal`). `DConnApp` owns one singleton/runtime `DynamicIdentityManager` instance. |
-| **2. Identity** | `DConnIdentity` | `DConn/Identity/` | *(None — pure `Foundation`, `CryptoKit`, `Synchronization`, optional `Security`)* | Zero `CoreBluetooth`, zero `SwiftUI`, zero networking or disk-chat dependencies. |
-| **3. Privacy** | `DConnPrivacy` | `DConn/Privacy/` | `DConnIdentity` | Owns announcement & metadata privacy policies cleanly separated from BLE link mechanics. |
-| **4. Cryptographic** | `DConnSecurity` | `DConn/Security/` | `DConnIdentity` | Owns Noise `XX`/`X` session state & Keychain management (scheduled Phase 1/3). |
-| **5. Mesh Networking & 6. BLE Hardware** | `DConnNetworking` | `DConn/Networking/` | `DConnIdentity`, `DConnPrivacy`, `DConnSecurity` | Adapts BitChat's V3 separation (`BLEMeshEngine` on `mesh.message` vs. `BLELinkLayer` on `bleQueue`); never independently generates or persists identity secrets. |
+| **1. Application & UI** | `DConnApp`, `DConnUI` | `DConn/App/`, `DConn/UI/` | `DConnUI` → `{DConnMessaging, DConnPrivacy, DConnIdentity}`; `DConnApp` → `DConnCore` + conditional `{DConnApple, DConnUI}` on `[.iOS, .macOS]` | `DConnUI` has **no** dependency on `DConnNetworking`/`CoreBluetooth`/`StorageKeys`. Off-Apple builds compile `DConnHeadlessEntry` without `SwiftUI`. |
+| **Apple Platform Adapters** | `DConnApple` | `DConn/Apple/` | `DConnIdentity`, `DConnSecurity`, `DConnPrivacy`, `DConnNetworking`, `DConnMessaging` | Owns `KeychainIdentitySecretStore` (`Security.framework`) and future `CoreBluetooth` / iOS lifecycle integration (`#if os(iOS) || os(macOS)`). |
+| **2. Identity (`DConnCore`)** | `DConnIdentity` | `DConn/Identity/` | `Crypto` (`swift-crypto`, `[.windows, .linux]` only); native `CryptoKit` on Apple | Zero `Security`, `CoreBluetooth`, `SwiftUI`, or `InMemoryIdentitySecretStore` in production builds (`InMemoryIdentitySecretStore` lives strictly under `Tests/`). |
+| **3. Privacy (`DConnCore`)** | `DConnPrivacy` | `DConn/Privacy/` | `DConnIdentity` | Pure Swift privacy policy & metadata engine separated from BLE transport handles. |
+| **4. Cryptographic Core (`DConnCore`)** | `DConnSecurity` | `DConn/Security/` | `DConnIdentity` | Pure cryptographic specs & Noise session boundaries; Apple Keychain persists separately in `DConnApple`. |
+| **5–6. Core Networking & Messaging (`DConnCore`)** | `DConnNetworking`, `DConnMessaging` | `DConn/Networking/`, `DConn/Messaging/` | `DConnIdentity`, `DConnPrivacy`, `DConnSecurity` (+ `DConnNetworking` in `DConnMessaging`) | Packet codecs, version definitions (`DConnProtocolVersion`), `DConnBLEConstants`, and messaging modes; CoreBluetooth bindings stay inside `DConnApple`. |
 
 ---
 

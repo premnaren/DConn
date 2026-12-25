@@ -42,3 +42,12 @@
 - **Decision:** Explicitly map Layer 1 (Application) across `DConnApp`, `DConnUI`, and `DConnMessaging`, and Layers 5 & 6 (Mesh Networking + BLE Hardware) inside `DConnNetworking` (`BLEMeshEngine` + `BLELinkLayer`); remove `DConnNetworking` from `DConnUI` dependencies; make `DynamicIdentityManager.StorageKeys` `internal`.
 - **Consequence:** `DConnUI` cannot import networking/BLE internals or query raw Keychain secret keys directly, matching strict layered isolation without artificial wrappers.
 
+## ADR-009: Isolate `DConnCore` vs. `DConnApple`, Portable `swift-crypto`, and Test-Only Secret Store
+- **Context:** Enable compilation, unit testing, and vector verification on Windows 11 alongside native macOS/iOS development without turning DConn into a web app, altering cryptography, weakening Keychain security, or allowing production builds to select `InMemoryIdentitySecretStore`.
+- **Decision:**
+  1. Export umbrella product `DConnCore` covering platform-independent targets (`DConnIdentity`, `DConnSecurity`, `DConnPrivacy`, `DConnNetworking`, `DConnMessaging`).
+  2. Introduce `DConnApple` (`DConn/Apple/`) owning Apple-specific adapters (`KeychainIdentitySecretStore`, future CoreBluetooth transport & iOS lifecycle) and condition `DConnApple`/`DConnUI` dependencies in `DConnApp` on `[.iOS, .macOS]`.
+  3. Condition `apple/swift-crypto` (`Crypto`) in `Package.swift` on `[.windows, .linux]` paired with `#if canImport(CryptoKit) import CryptoKit #else import Crypto #endif`, preserving direct native `CryptoKit` linkage on Apple OSes.
+  4. Relocate `InMemoryIdentitySecretStore` strictly into `Tests/DConnIdentityTests/Support/InMemoryIdentitySecretStore.swift` so no production build can accidentally reference it.
+- **Consequence:** Production Apple targets require `KeychainIdentitySecretStore` exclusively, core logic shares identical cryptographic primitives on Apple (`CryptoKit`) and Windows (`CCryptoBoringSSL`), and non-Apple CI validates core logic continuously via `.github/workflows/windows.yml`.
+

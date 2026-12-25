@@ -17,10 +17,11 @@ DConn/
 │   ├── Privacy/                   # DConnPrivacy: Restricted announcement & metadata policy boundaries
 │   ├── Networking/                # DConnNetworking: BLE & mesh transport boundaries
 │   ├── Messaging/                 # DConnMessaging: Mode A (Public Mesh) & Mode B (Private P2P) boundaries
-│   ├── UI/                        # DConnUI: SwiftUI presentation shell
+│   ├── Apple/                     # DConnApple: KeychainIdentitySecretStore & Apple-only adapters
+│   ├── UI/                        # DConnUI: SwiftUI presentation shell (`#Preview` ready)
 │   └── App/                       # DConnApp: Entry point, Info.plist, DConn.entitlements
 └── Tests/
-    └── DConnIdentityTests/        # Isolated Swift Testing suite for DConnIdentity
+    └── DConnIdentityTests/        # Isolated Swift Testing suite (47 tests) + test-only InMemoryIdentitySecretStore
 ```
 
 The untouched upstream BitChat repository (pinned at commit `18cfe41e06418dd5aec1818c29a17c765a8dd5de`) is preserved separately on the `bitchat-reference` Git branch.
@@ -36,7 +37,11 @@ The untouched upstream BitChat repository (pinned at commit `18cfe41e06418dd5aec
 - [PRIVACY_THREAT_MODEL.md](PRIVACY_THREAT_MODEL.md) — Passive observer attacks, B0–B3 controls, and residual leakage analysis.
 - [SECURITY.md](SECURITY.md) — Cryptographic primitives, Keychain policy, and untrusted input defenses.
 - [DECISIONS.md](DECISIONS.md) — Architecture Decision Records (ADR-001 through ADR-007).
-- [TESTING.md](TESTING.md) — Test strategy, Python reference vector verification, and macOS/Xcode run commands.
+- [CROSS_PLATFORM_COMPATIBILITY.md](CROSS_PLATFORM_COMPATIBILITY.md) — Target portability classification, `DConnCore`/`DConnApple` split, and crypto/storage boundary audit.
+- [DEVELOPMENT_SETUP_WINDOWS.md](DEVELOPMENT_SETUP_WINDOWS.md) — Windows 11 Swift 6 toolchain setup, core build/test commands, and output preview options.
+- [DEVELOPMENT_SETUP_MACOS.md](DEVELOPMENT_SETUP_MACOS.md) — macOS 15+ / Xcode 16+ build, SwiftUI Canvas preview, iOS SDK check, and iPhone deployment guide.
+- [PHASE_1_BLE_PLAN.md](PHASE_1_BLE_PLAN.md) — Stage H1 source-verified BitChat link-layer reuse blueprint for Phase 1.
+- [TESTING.md](TESTING.md) — Test matrix across Windows 11, macOS/Xcode, Python reference checks, and manual iPhone BLE tests.
 - [IMPLEMENTATION_PROGRESS.md](IMPLEMENTATION_PROGRESS.md) — Current phase status and environment blockers.
 - [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) — Preserved Unlicense and third-party notices.
 

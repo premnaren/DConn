@@ -60,15 +60,34 @@
 
 ---
 
-## 3. Commands to Run on macOS + Xcode 16+ / Swift 6
+## 3. Platform Verification Matrix
 
+### A. Windows 11 (`DConnCore` + Headless CLI + Python Checks)
+Runs without `SwiftUI`, `CoreBluetooth`, Apple Keychain, iOS SDK, or Xcode (`DEVELOPMENT_SETUP_WINDOWS.md`, automated in [`.github/workflows/windows.yml`](.github/workflows/windows.yml)):
+```powershell
+swift build --product DConnCore
+swift build
+swift test --filter DConnIdentityTests
+swift run DConnApp
+python scripts/verify_vectors.py
+```
+*Local host note (Dec 25, 2026):* `python scripts/verify_vectors.py` passes on Windows 11; local `swift` execution is currently `BLOCKED BY ENVIRONMENT` on this non-admin Windows host due to missing `Windows Kits\10\Include` headers and un-installed `Swift.Toolchain 6.4.4`.
+
+### B. macOS 15+ & Xcode 16+ (Native Apple + `CryptoKit` + iOS SDK Build)
+Uses native Apple `CryptoKit`, `KeychainIdentitySecretStore` (`DConnApple`), `SwiftUI` (`DConnUI`), and validates `bitchat-reference` (`DEVELOPMENT_SETUP_MACOS.md`, automated in [`.github/workflows/macos.yml`](.github/workflows/macos.yml)):
 ```sh
-# 1. Verify untouched BitChat reference baseline
+swift build
+swift test --filter DConnIdentityTests
+swift run DConnApp
+xcodebuild build -scheme DConnApple -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO
+xcodebuild build -scheme DConnUI -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO
+python3 scripts/verify_vectors.py
+
+# Untouched BitChat baseline verification
 git worktree add reference/bitchat bitchat-reference
 (cd reference/bitchat && swift test --parallel --package-path localPackages/BitFoundation)
 (cd reference/bitchat && swift test --parallel --skip PerformanceBaselineTests)
-
-# 2. Build and test DConn foundation + Dynamic Identity unit suite
-swift build
-swift test --filter DConnIdentityTests
 ```
+
+### C. Manual Physical Hardware Only (Phases 1–3 BLE)
+- Real two- and three-iPhone CoreBluetooth discovery, connection recovery, multi-hop relay, background modes, and real Apple Keychain hardware lock transitions cannot run on Windows or GitHub Actions CI and require physical iOS 18+ iPhones.
