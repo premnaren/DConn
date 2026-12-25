@@ -105,7 +105,27 @@ public final class DConnCoreBluetoothLinkLayer: NSObject, DConnBLELinkTransport,
         guard let framed = DConnPhase1PacketBuilder.encodeForGATT(packet) else {
             return false
         }
+        enqueueFramedPayload(framed, to: peerUUID, priority: priority)
+        return true
+    }
 
+    @discardableResult
+    public func sendWireFrame(
+        _ wireBytes: Data,
+        to peerUUID: UUID? = nil,
+        priority: BLEOutboundWritePriority = .normal
+    ) -> Bool {
+        guard !wireBytes.isEmpty else { return false }
+        let framed = BLEInboundWriteBuffer.frameForGATTWrite(wireBytes)
+        enqueueFramedPayload(framed, to: peerUUID, priority: priority)
+        return true
+    }
+
+    private func enqueueFramedPayload(
+        _ framed: Data,
+        to peerUUID: UUID?,
+        priority: BLEOutboundWritePriority
+    ) {
         bleQueue.async { [weak self] in
             guard let self, self.isStarted else { return }
             if let target = peerUUID {
@@ -120,7 +140,6 @@ public final class DConnCoreBluetoothLinkLayer: NSObject, DConnBLELinkTransport,
                 self.drainNotifications()
             }
         }
-        return true
     }
 
     // MARK: - bleQueue Helpers

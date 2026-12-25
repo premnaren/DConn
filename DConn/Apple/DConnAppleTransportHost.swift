@@ -46,12 +46,12 @@ public final class DConnAppleTransportHost: @unchecked Sendable {
     }
 
     @discardableResult
-    public func broadcastPublicMessage(_ text: String) throws -> [DConnPacket] {
-        let frames = try meshNode.sendPublicMessage(text)
-        for frame in frames {
-            _ = linkLayer.sendPacket(frame, to: nil, priority: .normal)
+    public func broadcastPublicMessage(_ text: String) throws -> [Data] {
+        let (_, wireFrames) = try meshNode.publishPublicMessage(text)
+        for frame in wireFrames {
+            _ = linkLayer.sendWireFrame(frame, to: nil, priority: .normal)
         }
-        return frames
+        return wireFrames
     }
 
     private func handleLinkEvent(_ event: DConnLinkEvent) {
@@ -61,18 +61,37 @@ public final class DConnAppleTransportHost: @unchecked Sendable {
         case .peerDisconnected(let peerUUID):
             _ = connectedPeers.withLock { $0.remove(peerUUID) }
         case .packetReceived(let fromPeer, let packet):
-            let result = meshNode.receive(packet)
-            if case .forwarded(let relays) = result {
-                for relayPacket in relays {
-                    // Forward to all other connected peers except the ingress peer.
-                    let peers = connectedPeers.withLock { Array($0) }
-                    for target in peers where target != fromPeer {
-                        _ = linkLayer.sendPacket(relayPacket, to: target, priority: .low)
-                    }
-                }
+            guard let wireBytes = DConnPacketCodec.encode(packet) else { return }
+            let peerCount = connectedPeers.withLock { $0.count }
+            let result = meshNode.receiveWireFrame(wireBytes, neighborDegree: max(1, peerCount))
+            switch result {
+            case .fragmentBuffered(_, _, let frames),
+                 .publicMessageReceived(_, let frames),
+                 .relayedBlindly(_, _, _, let frames):
+                forwardWireFrames(frames, excluding: fromPeer, priority: .low)
+            case .noiseHandshakeProgressed(let frames, _),
+                 .transitionProofAccepted(_, let frames),
+                 .privateMessageReceived(_, let frames),
+                 .verificationChallengeProcessed(_, let frames):
+                forwardWireFrames(frames, excluding: fromPeer, priority: .high)
+            case .droppedDuplicateOrSelfOrInvalid,
+                 .announcementProcessed,
+                 .peerOutOfBandVerified,
+                 .deliveryReceiptReceived:
+                break
             }
         case .radioStateChanged, .peerDiscovered, .invalidFrameDropped:
             break
+        }
+    }
+
+    private func forwardWireFrames(_ frames: [Data], excluding fromPeer: UUID, priority: BLEOutboundWritePriority) {
+        guard !frames.isEmpty else { return }
+        let peers = connectedPeers.withLock { Array($0) }
+        for frame in frames {
+            for target in peers where target != fromPeer {
+                _ = linkLayer.sendWireFrame(frame, to: target, priority: priority)
+            }
         }
     }
 }
