@@ -10,7 +10,7 @@
 |---|---|---|---|
 | **Original BitChat Baseline** | `bitchat-reference` branch (`swift test` + `xcodebuild`) | Pending macOS execution | Verify upstream baseline tests pass unmodified on macOS/Xcode |
 | **Dynamic Identity Unit Tests** | `Tests/DConnIdentityTests/` (`47` tests) | **Passed on WSL 2 Swift 6.4.4** (`macOS` pending) | `EpochManager`, `IdentityDerivationService`, `DynamicIdentityManager`, `IdentityTransitionManager`, `PeerAuthenticationManager` |
-| **Core Wire & Privacy Unit Tests** | `Tests/DConnPrivacyTests/` (`4`), `DConnNetworkingTests/` (`8`) | **Passed on WSL 2 Swift 6.4.4** (`macOS` pending) | `DConnMessagePadding`, `DConnRestrictedAnnouncement`, `MetadataPrivacyManager`, `DConnPacketCodec` v1/v2/v3, MTU fragmentation/assembly, `DConnRelayPolicy` |
+| **Core Wire & Privacy Unit Tests** | `Tests/DConnPrivacyTests/` (`5`), `DConnNetworkingTests/` (`8`) | **Passed on WSL 2 Swift 6.4.4** (`macOS` pending) | `DConnMessagePadding`, `DConnRestrictedAnnouncement`, `MetadataPrivacyManager`, `PassiveObserverEvaluationTests` (`B0` vs `DConn v3`), `DConnPacketCodec` v1/v2/v3, MTU fragmentation, `DConnRelayPolicy` |
 | **Core Security & Messaging Tests** | `Tests/DConnSecurityTests/` (`10`), `DConnMessagingTests/` (`5`) | **Passed on WSL 2 Swift 6.4.4** (`macOS` pending) | `DConnNoisePayloadCodec` (`0x01`..`0x26`), `DConnNoiseEngine` (`Noise_XX`/`X`, 1024-nonce replay, `handshakeHash` binding), `DConnMeshNode` 3-node multi-hop + rotation |
 | **Live BLE & Multi-Device Mesh** | Planned (`CoreBluetooth` in `DConnApple` + 2–3 physical iPhones) | Gated on Phase 0 macOS closure (`Phase 1–3`) | Discovery, packet exchange, 3-hop chain `A -> B -> C`, physical Keychain & background modes |
 
@@ -60,13 +60,11 @@
 
 ---
 
-## 2B. Core Protocol, Privacy, Security & Messaging Tests (`27` Additional `@Test` Functions)
+## 2B. Core Protocol, Privacy, Security & Messaging Tests (`28` Additional `@Test` Functions)
 
-### `Tests/DConnPrivacyTests/DConnPrivacyTests.swift` (`4` `@Test` functions)
-- `DConnMessagePadding`: 256-byte bucket selection (`0...2048+`), lossless unpadding under bucket, exact-bucket behavior, and corrupt PKCS#7 trailer rejection.
-- `DConnRestrictedAnnouncement`: canonical TLV encode/decode (`E8` + `64B tagBlock` + `capabilities`), rejection of identity/topology tags `< 0x40`, acceptance of benign future extension tags `>= 0x40`.
-- `RestrictedAnnouncementPolicy`: blocks legacy cleartext announces in `.restricted` mode, leaks zero permanent keys/pseudonyms/`Ki` (`MetadataPrivacyManager.containsSensitiveIdentityMaterial`), and caps mutual-peer matches strictly at `.recognizedHint`.
-- `MetadataPrivacyManager`: padding policy toggles, `[4, 7]` origin TTL bounds, and forbidden-buffer leak detection.
+### `Tests/DConnPrivacyTests/` (`5` `@Test` functions across `2` suites)
+- `DConnPrivacyTests` (`4` tests): `DConnMessagePadding` 256B bucket selection & corrupt PKCS#7 rejection; `DConnRestrictedAnnouncement` TLV canonical validation rejecting tags `< 0x40`; `RestrictedAnnouncementPolicy` `.restricted` enforcement & `.recognizedHint` cap; `MetadataPrivacyManager` `[4, 7]` origin TTL & secret leak check.
+- `PassiveObserverEvaluationTests` (`1` integration evaluation test): empirical comparison across 4 epochs verifying baseline `B0` suffers `100%` cross-epoch ID linkability, `24` exposed neighbor edges, `8` permanent key leaks, and fixed `TTL=7`, while `DConn v3` reduces cross-epoch direct match rate to `0.0`, `0` exposed neighbor edges, `0` key leaks, uniform `[256]` wire bucket lengths, and randomized `[4, 7]` origin TTLs.
 
 ### `Tests/DConnNetworkingTests/` (`8` `@Test` functions)
 - `DConnPacketCodecTests` (`5` tests): `DConnTLVWriter`/`Reader` 1B & 2B codecs; `.dconnPrivacyV3` padded/unpadded/exact-256B roundtrips; v1 & v2 route framing; corrupt/compressed/trailing frame rejection; restricted-mode legacy `announce` & `.dconnPrivacyV3` source-route rejections + `±120_000 ms` clock skew checks.
@@ -78,7 +76,7 @@
 
 ### `Tests/DConnMessagingTests/` (`5` `@Test` functions)
 - `DConnMessagingTests` (`4` tests): deterministic Mode A public IDs, Mode B canonical `IdentityFingerprint` messages, `DConnMessageDeduplicator` capacity eviction, injected-clock TTL expiry, and 12-worker concurrent dedup race test.
-- `DConnMeshNodeTests` (`1` end-to-end integration test): full 3-node chain `Alice <-> Bob(Relay) <-> Charlie` (no direct Alice-Charlie link) executing restricted `announceV2` zero-key leak checks, fragmented Mode A broadcast + loop dedup, Noise `XX` pairing across Bob, Mode B DM + receipt while verifying Bob blindly forwarded ciphertext with zero readable DMs, `+3600s` epoch rotation emitting `.recognizedHint` + Noise-bound transition proof, and post-rotation encrypted reply.
+- `DConnMeshNodeTests` (`1` end-to-end integration test): full 3-node chain `Alice <-> Bob(Relay) <-> Charlie` (no direct Alice-Charlie link) executing restricted `announceV2` zero-key leak checks, fragmented Mode A broadcast + loop dedup, Noise `XX` pairing across Bob, Mode B DM + receipt while verifying Bob blindly forwarded ciphertext with zero readable DMs, `+3600s` epoch rotation emitting `.recognizedHint` + Noise-bound transition proof, post-rotation reply, out-of-band `.verifyChallenge`/`.verifyResponse` upgrading to `.outOfBandVerified`, and encrypted read receipt propagation.
 
 ---
 
@@ -94,7 +92,7 @@ Runs via **WSL 2 Ubuntu (`x86_64-unknown-linux-gnu`)** on Windows 11 using [`scr
 
 - **Verified Execution on Windows 11 via WSL 2 Ubuntu (`26.04`, Swift `6.4.4`, `apple/swift-crypto 3.15.1`):**
   - `swift build --product DConnCore`: **PASS (`0` errors, `0` warnings)**
-  - `swift test`: **PASS — `74` tests across `12` suites (`DConnIdentityTests`: `47`, `DConnSecurityTests`: `10`, `DConnNetworkingTests`: `8`, `DConnMessagingTests`: `5`, `DConnPrivacyTests`: `4`) passed (`0` skipped, `0` failures)**
+  - `swift test`: **PASS — `75` tests across `13` suites (`DConnIdentityTests`: `47`, `DConnSecurityTests`: `10`, `DConnNetworkingTests`: `8`, `DConnPrivacyTests`: `5`, `DConnMessagingTests`: `5`) passed (`0` skipped, `0` failures)**
   - `swift run DConnApp` / `--demo` / `--interactive`: **PASS** (verified 3-node Mode A/Mode B Noise `XX` + epoch rotation with `0` air-frame key leaks)
   - `python scripts/verify_vectors.py`: **PASS** (`19` unique vectors, fairness `N=[10,12,17,20]`, core boundaries & storage guards)
   - Native Windows `x86_64-pc-windows-msvc` `.exe` execution remains blocked on this PC due to Smart App Control blocking unsigned `SwiftDriver.dll` (`0xc0e90002`) and missing `Windows Kits\10\Include`; covered by CI [`windows.yml`](.github/workflows/windows.yml).

@@ -35,7 +35,7 @@ On macOS, `DConnIdentity` and `DConnIdentityTests` link **Apple `CryptoKit` dire
 # 1. Build all SwiftPM products (DConnCore, DConnApple, DConnUI, DConnApp)
 swift build
 
-# 2. Run all DConnCore unit test suites (74 @Test functions across 5 targets)
+# 2. Run all DConnCore unit test suites (75 @Test functions across 5 targets)
 swift test
 
 # 3. Run the independent Python reference-vector and storage-boundary verification

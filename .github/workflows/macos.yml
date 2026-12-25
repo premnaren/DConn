@@ -30,7 +30,7 @@ jobs:
       - name: Build native Apple SwiftPM package (macOS)
         run: swift build
 
-      - name: Run all DConnCore Swift Testing suites (macOS CryptoKit — 74 tests across 5 targets)
+      - name: Run all DConnCore Swift Testing suites (macOS CryptoKit — 75 tests across 5 targets)
         run: swift test
 
       - name: Validate iOS 18+ platform compilation (DConnUI, DConnApple, CoreBluetooth/Security readiness)

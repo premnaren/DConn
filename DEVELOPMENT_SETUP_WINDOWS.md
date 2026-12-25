@@ -2,7 +2,7 @@
 
 This guide covers building, running, testing, and inspecting **DConn's platform-independent core (`DConnCore`)** natively on **Windows 11**.
 
-> **Important Platform Boundary:** DConn is a native Apple application (`iOS 18+` SwiftUI + CoreBluetooth + Keychain). Windows 11 supports compiling, testing, **and interactively running** DConn's 3-node simulated offline mesh CLI (`DConnCore` + all 5 test suites / **74 tests** + `DConnApp --interactive` / `--demo`), as well as Python research/vector verification. **SwiftUI visual UI rendering, Xcode Canvas previews, iOS Simulator, Apple Keychain, and physical CoreBluetooth BLE require macOS + Xcode 16+.**
+> **Important Platform Boundary:** DConn is a native Apple application (`iOS 18+` SwiftUI + CoreBluetooth + Keychain). Windows 11 supports compiling, testing, **and interactively running** DConn's 3-node simulated offline mesh CLI (`DConnCore` + all 5 test suites / **75 tests** + `DConnApp --interactive` / `--demo`), as well as Python research/vector verification. **SwiftUI visual UI rendering, Xcode Canvas previews, iOS Simulator, Apple Keychain, and physical CoreBluetooth BLE require macOS + Xcode 16+.**
 
 ---
 
@@ -57,7 +57,7 @@ Choose one of these three clean options depending on whether you want to modify 
 
 ## 2. Build, Test, and Run on Windows 11
 
-From `c:\Users\premn\DConn` (verified end-to-end on Windows 11 via WSL 2 Ubuntu `26.04` + `Swift 6.4.4`, passing all **74/74 tests across 12 suites** with zero warnings):
+From `c:\Users\premn\DConn` (verified end-to-end on Windows 11 via WSL 2 Ubuntu `26.04` + `Swift 6.4.4`, passing all **75/75 tests across 13 suites** with zero warnings):
 
 ### Quick Start: Use DConn Right Now on Windows 11
 ```powershell
@@ -67,7 +67,7 @@ From `c:\Users\premn\DConn` (verified end-to-end on Windows 11 via WSL 2 Ubuntu 
 # B. Or run the automated guided tour once (Mode A, Mode B Noise XX, epoch rotation & leak audit):
 .\scripts\run-dconn-app.ps1 -Demo
 
-# C. Run the full automated build, 74-test suite, headless self-check & Python vector check:
+# C. Run the full automated build, 75-test suite, headless self-check & Python vector check:
 .\scripts\run-windows-core.ps1
 ```
 
@@ -80,7 +80,7 @@ swift build --product DConnCore
 # 2. Build all targets with non-Apple platform guards active
 swift build
 
-# 3. Run all 74 cross-platform tests across 5 test targets (12 suites)
+# 3. Run all 75 cross-platform tests across 5 test targets (13 suites)
 swift test
 
 # 4. Run DConnApp interactively, as a demo tour, or as a quick CI self-check
@@ -98,6 +98,7 @@ python scripts/verify_vectors.py
 - `announce`: broadcast an identity-free 256B `announceV2` (`64B` shuffled tag block)
 - `pub <alice|bob|charlie> <message>`: send a Mode A Public Mesh multi-hop broadcast
 - `pair`: establish a real `Noise_XX` encrypted channel + mutual `IdentityTransitionProof`s (`Alice <-> BobRelay <-> Charlie`)
+- `verify`: confirm peer identity out-of-band inside Noise (`.sessionAuthenticated` -> `.outOfBandVerified`)
 - `dm <alice|charlie> <to> <message>`: send an end-to-end encrypted Mode B DM across `BobRelay` + delivery receipt
 - `rotate`: advance epoch `+3600s`, verify `.recognizedHint` vs `.sessionAuthenticated`, and continue chatting without re-handshaking
 - `link [up|down]`: test disconnection and recovery on the relay link
@@ -106,7 +107,7 @@ python scripts/verify_vectors.py
 ### What Runs on Windows vs macOS
 - **Runs on Windows 11 (via WSL 2 Ubuntu without Xcode/iOS SDK):**
   - `DConnCore` targets (`DConnIdentity`, `DConnSecurity`, `DConnPrivacy`, `DConnNetworking`, `DConnMessaging`)
-  - All 5 `DConnCore` test targets (`DConnIdentityTests` 47, `DConnSecurityTests` 10, `DConnNetworkingTests` 8, `DConnMessagingTests` 5, `DConnPrivacyTests` 4 = **74 tests**)
+  - All 5 `DConnCore` test targets (`DConnIdentityTests` 47, `DConnSecurityTests` 10, `DConnNetworkingTests` 8, `DConnPrivacyTests` 5, `DConnMessagingTests` 5 = **75 tests**)
   - `DConnApp` interactive mesh console (`--interactive`), walkthrough (`--demo`), and CI self-check
   - `scripts/verify_vectors.py`
 - **Excluded / Empty Stubs on Windows (Apple-Only):**
@@ -121,7 +122,7 @@ python scripts/verify_vectors.py
 Since Windows 11 cannot run Apple's `SwiftUI` Canvas or `iOS Simulator`:
 
 1. **Interactive Mesh Console (`.\scripts\run-dconn-app.ps1`) & Terminal Tests (`.\scripts\run-windows-core.ps1`):**
-   - Interact with simulated devices (`Alice`, `BobRelay`, `Charlie`), verify zero-leak air frames via `observer`, and inspect live pass/fail status across all 74 cryptographic, Noise, fragmentation, relay, and mesh tests.
+   - Interact with simulated devices (`Alice`, `BobRelay`, `Charlie`), verify zero-leak air frames & passive metrics via `observer`, and inspect live pass/fail status across all 75 cryptographic, Noise, passive-observer, fragmentation, relay, and mesh tests.
 2. **VS Code Integration on Windows:**
    - Install the official **Swift** extension (`sswg.swift-lang`) to get autocomplete, compiler diagnostics, and **Testing Sidebar** play buttons for every `@Suite` and `@Test` under `Tests/`.
 3. **Architecture & Protocol Visual Diagrams on Windows:**

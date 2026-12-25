@@ -6,17 +6,17 @@
 
 ## 1. Cryptographic Assumptions & Primitives
 
-DConn prohibits custom cryptographic algorithms and uses Apple `CryptoKit` primitives paired with BitChat's audited Noise protocol implementation:
+DConn prohibits custom cryptographic algorithms and uses Apple `CryptoKit` (and `apple/swift-crypto` on Windows/Linux) paired with BitChat's audited Noise protocol implementation:
 
 | Function | Algorithm / Construction | Module |
 |---|---|---|
-| Key Agreement & Interactive E2E Sessions | `Noise_XX_25519_ChaChaPoly_SHA256` (X25519 + ChaCha20-Poly1305 + SHA-256) | `DConnSecurity` (Phase 1/3 integration of BitChat `NoiseProtocol.swift`) |
-| Offline Sealed Envelopes (optional) | `Noise_X_25519_ChaChaPoly_SHA256` with domain-separated prologues | `DConnSecurity` (Phase 5+) |
+| Key Agreement & Interactive E2E Sessions | `Noise_XX_25519_ChaChaPoly_SHA256` (X25519 + ChaCha20-Poly1305 + SHA-256 + retained `handshakeHash`) | `DConnSecurity/DConnNoiseEngine.swift` |
+| Offline Sealed Envelopes | `Noise_X_25519_ChaChaPoly_SHA256` with domain-separated prologues | `DConnSecurity/DConnNoiseEngine.swift` |
 | Dynamic Application Pseudonyms | `HMAC-SHA256(Ki, "dconn-app-identity-v1" \|\| E8)[0..<16]` | `DConnIdentity/IdentityDerivationService.swift` |
 | Wire Presence Projection | `SHA-256("dconn-wire-presence-v1" \|\| ID(i, e))[0..<8]` | `DConnIdentity/IdentityDerivationService.swift` |
 | Pairwise Recognition Key | `HKDF-SHA256(X25519(privA, pubB), info: "dconn-pairwise-recognition-v1")` | `DConnIdentity/IdentityDerivationService.swift` |
 | Directional Recognition Tags | `HMAC-SHA256(K_AB, E8 \|\| pubA \|\| pubB \|\| wireID_A)[0..<8]` | `DConnIdentity/IdentityDerivationService.swift` |
-| Transition Proof & Broadcast Signatures | Ed25519 over fixed-width domain-separated canonical bytes | `DConnIdentity/DynamicIdentityManager.swift` |
+| Transition Proof & Out-of-Band / Broadcast Signatures | Ed25519 over fixed-width domain-separated canonical bytes (`dconn-identity-transition-v1` and `dconn-verify-resp-v1`) | `DConnIdentity/DynamicIdentityManager.swift` |
 
 ---
 
@@ -37,4 +37,4 @@ DConn prohibits custom cryptographic algorithms and uses Apple `CryptoKit` primi
    - Bound to 32-byte `bindingContext` (Noise `XX` handshake hash `h` or challenge digest), stopping cross-session replay.
    - Bound to `noiseStaticPublicKey == expectedSessionNoisePublicKey`, stopping third-party proof transplantation.
    - Enforces per-peer monotonic `epoch` floor (`replayedOrStaleEpoch`), exact `proofDigest` replay rejection (`replayedProof`), same-epoch conflict rejection (`conflictingSameEpochIdentity`), and pinned Ed25519 key continuity (`signingKeyMismatch`).
-4. **BLE Packet Ingress Hardening (Phase 1–5 Integration):** Retains BitChat's per-type payload caps (`PacketPayloadLimits`), strict TLV bounds, `±120s` timestamp skew bounds, `NoiseRateLimiter` (`10` handshakes/min/peer, `30`/min global), and `BLESubscriptionAnnounceLimiter`.
+4. **Packet Ingress & Fragment Anti-Smuggling Hardening:** Enforces per-type payload caps (`DConnPacketPayloadLimits`), strict TLV bounds (`DConnWireCoding`, `DConnNoisePayloadCodec`), `±120s` timestamp skew bounds (`DConnPacketCodec`), domain-locked challenge signing (`dconn-verify-resp-v1`), sparse fragment type/RSR verification (`DConnFragmentAssembler`), and deferred BLE rate limiters (`NoiseRateLimiter`, `BLESubscriptionAnnounceLimiter` in Phase 1+).

@@ -1,6 +1,6 @@
 # DConn System Architecture
 
-**Status:** Phase 0 Source/Audit/Portability Complete (`PHASE 0 — AWAITING MACOS & WINDOWS TOOLCHAIN VALIDATION`)  
+**Status:** Phase 0 Source/Audit/Portability & `DConnCore` Noise/Mesh Engine Complete (`PHASE 0 — AWAITING MACOS VALIDATION`)  
 **Target Platform:** iOS 18+ Native Application (Swift 6, SwiftUI, CoreBluetooth, CryptoKit, Apple Keychain); Cross-Platform `DConnCore` portability targeting Windows 11 & macOS 15+  
 **Upstream Reference:** BitChat (`permissionlesstech/bitchat`, commit `18cfe41e06418dd5aec1818c29a17c765a8dd5de` on branch `bitchat-reference`)
 
@@ -24,13 +24,13 @@ DConn separates **six logical architectural layers**, organized cleanly in [Pack
 
 ```mermaid
 flowchart TD
-    APP["Layer 1a: Application Entry (DConnApp)\nSwiftUI App on Apple | Headless Core Diagnostic CLI off-Apple"]
+    APP["Layer 1a: Application Entry (DConnApp)\nSwiftUI App on Apple | Interactive & Demo 3-Node Console off-Apple"]
     UI["Layer 1b: Presentation UI (DConnUI — Apple-Only)\nSwiftUI Screens + #Preview (Zero BLE/Secret Storage Imports)"]
     APPLE["Apple Platform Adapters (DConnApple — Apple-Only)\nKeychainIdentitySecretStore | Future CoreBluetooth & Lifecycle Host"]
-    MSG["Layer 1c: Messaging Coordinator (DConnMessaging — DConnCore)\nMode A: Public Mesh | Mode B: Private P2P"]
-    NET["Layers 5 & 6: Mesh Networking & Core Protocol (DConnNetworking — DConnCore)\nCore Protocol, Framing & Scheduling (Zero CoreBluetooth Import)"]
-    PRIV["Layer 3: Privacy Layer (DConnPrivacy — DConnCore)\nRestrictedAnnouncementPolicy, MetadataPrivacyManager"]
-    SEC["Layer 4: Cryptographic Layer (DConnSecurity — DConnCore)\nNoise XX / X Protocol Abstractions & Security Invariants"]
+    MSG["Layer 1c: Messaging Coordinator (DConnMessaging — DConnCore)\nMode A/B Models, Deduplicator & DConnMeshNode Router"]
+    NET["Layers 5 & 6: Mesh Networking & Core Protocol (DConnNetworking — DConnCore)\nWire Codecs, Fragmentation & Relay Policy (Zero CoreBluetooth Import)"]
+    PRIV["Layer 3: Privacy Layer (DConnPrivacy — DConnCore)\nPadding, RestrictedAnnouncementPolicy, MetadataPrivacy & PassiveObserverEvaluator"]
+    SEC["Layer 4: Cryptographic Layer (DConnSecurity — DConnCore)\nNoise XX/X Engine (Retained handshakeHash) & Noise Payload Codecs"]
     ID["Layer 2: Identity Layer (DConnIdentity — DConnCore)\nDynamicIdentityManager, EpochManager, Transition & Peer Auth"]
 
     APP --> UI
