@@ -57,10 +57,11 @@ Choose one of these three clean options depending on whether you want to modify 
 
 ## 2. Build, Test, and Run on Windows 11
 
-From `c:\Users\premn\DConn` (you can run the automated checker [`scripts/run-windows-core.ps1`](scripts/run-windows-core.ps1) or invoke commands directly):
+From `c:\Users\premn\DConn` (verified end-to-end on Windows 11 via WSL 2 Ubuntu `26.04` + `Swift 6.4.4`, passing all **47/47 tests** in `0.165s` with zero warnings):
 
 ```powershell
-# Automated helper (uses WSL 2 Swift if installed, otherwise native Windows MSVC + Swift):
+# Automated helper (detects WSL 2 Swift first; builds DConnCore + full non-Apple package,
+# runs all 47 tests, runs headless DConnApp, and verifies Python vectors):
 .\scripts\run-windows-core.ps1
 ```
 

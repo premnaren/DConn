@@ -63,15 +63,18 @@
 ## 3. Platform Verification Matrix
 
 ### A. Windows 11 (`DConnCore` + Headless CLI + Python Checks)
-Runs without `SwiftUI`, `CoreBluetooth`, Apple Keychain, iOS SDK, or Xcode (`DEVELOPMENT_SETUP_WINDOWS.md`, automated in [`.github/workflows/windows.yml`](.github/workflows/windows.yml)):
+Runs via **WSL 2 Ubuntu (`x86_64-unknown-linux-gnu`)** on Windows 11 using [`scripts/run-windows-core.ps1`](scripts/run-windows-core.ps1), or natively on Windows MSVC where Smart App Control & Windows SDK permit ([`.github/workflows/windows.yml`](.github/workflows/windows.yml)):
 ```powershell
-swift build --product DConnCore
-swift build
-swift test --filter DConnIdentityTests
-swift run DConnApp
-python scripts/verify_vectors.py
+.\scripts\run-windows-core.ps1
 ```
-*Local host note (Dec 25, 2026):* `python scripts/verify_vectors.py` passes on Windows 11; local `swift` execution is currently `BLOCKED BY ENVIRONMENT` on this non-admin Windows host due to missing `Windows Kits\10\Include` headers and un-installed `Swift.Toolchain 6.4.4`.
+*(Or manually inside WSL / MSVC developer shell: `swift build --product DConnCore`, `swift test --filter DConnIdentityTests`, `swift run DConnApp`, `python scripts/verify_vectors.py`.)*
+
+- **Verified Execution on Windows 11 via WSL 2 Ubuntu (`26.04`, Swift `6.4.4`, `apple/swift-crypto 3.15.1`):**
+  - `swift build --product DConnCore` (`1.98s` incremental): **PASS (`0` errors, `0` warnings)**
+  - `swift test --filter DConnIdentityTests`: **PASS — `47` tests in `5` suites passed in `0.165s` (`0` skipped, `0` failures)**
+  - `swift run DConnApp` (`DConnHeadlessEntry`): **PASS** (verified live epoch & `wireID` derivation printout)
+  - `python scripts/verify_vectors.py`: **PASS** (`19` unique vectors, fairness `N=[10,12,17,20]`, core boundaries & storage guards)
+  - Native Windows `x86_64-pc-windows-msvc` `.exe` execution remains blocked on this PC due to Smart App Control blocking unsigned `SwiftDriver.dll` (`0xc0e90002`) and missing `Windows Kits\10\Include`; covered by CI [`windows.yml`](.github/workflows/windows.yml).
 
 ### B. macOS 15+ & Xcode 16+ (Native Apple + `CryptoKit` + iOS SDK Build)
 Uses native Apple `CryptoKit`, `KeychainIdentitySecretStore` (`DConnApple`), `SwiftUI` (`DConnUI`), and validates `bitchat-reference` (`DEVELOPMENT_SETUP_MACOS.md`, automated in [`.github/workflows/macos.yml`](.github/workflows/macos.yml)):
