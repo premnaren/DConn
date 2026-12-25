@@ -10,7 +10,7 @@ on:
 jobs:
   windows-core:
     name: Build & Test DConnCore on Windows
-    runs-on: windows-2022
+    runs-on: windows-latest
 
     steps:
       - name: Checkout repository
@@ -66,16 +66,16 @@ jobs:
         run: swift --version
 
       - name: Build DConnCore targets (no SwiftUI / CoreBluetooth / Keychain / Xcode)
-        run: swift build --product DConnCore
+        run: swift build --product DConnCore -Xcc -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
 
       - name: Build full Windows package (non-Apple guards)
-        run: swift build
+        run: swift build -Xcc -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
 
       - name: Run all DConnCore Swift Testing suites (75 tests across 5 targets)
-        run: swift test
+        run: swift test -Xcc -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
 
       - name: Verify headless DConnApp CLI self-check
-        run: swift run DConnApp
+        run: swift run -Xcc -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH DConnApp
 
       - name: Set up Python for independent vector and boundary check
         uses: actions/setup-python@v5
