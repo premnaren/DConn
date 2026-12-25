@@ -13,13 +13,13 @@ Write-Host "=== DConn Cross-Platform Core Runner ===" -ForegroundColor Cyan
 # Option 1: Check if WSL 2 has an Ubuntu/Linux distro with swift installed (preserves Windows Smart App Control)
 $wslCheck = wsl -l -q 2>$null | Where-Object { $_ -and $_.Trim() -ne "" }
 if ($wslCheck) {
-    $hasWslSwift = wsl bash -lc "command -v swift >/dev/null 2>&1 && echo YES || echo NO" 2>$null
+    $hasWslSwift = wsl -d Ubuntu -- bash -lc "[ -f ~/.local/share/swiftly/env.sh ] && . ~/.local/share/swiftly/env.sh; command -v swift >/dev/null 2>&1 && echo YES || echo NO" 2>$null
     if ($hasWslSwift -eq "YES") {
         $drive = $RepoRoot.Substring(0, 1).ToLower()
         $sub = $RepoRoot.Substring(2).Replace("\", "/")
         $wslPath = "/mnt/$drive$sub"
         Write-Host "Detected Swift inside WSL 2. Running DConnCore inside WSL ($wslPath)..." -ForegroundColor Green
-        wsl bash -lc "cd '$wslPath' && swift --version && swift build --product DConnCore && swift test --filter DConnIdentityTests && swift run DConnApp"
+        wsl -d Ubuntu -- bash -lc "[ -f ~/.local/share/swiftly/env.sh ] && . ~/.local/share/swiftly/env.sh; cd '$wslPath' && swift --version && swift build --product DConnCore && swift test --filter DConnIdentityTests && swift run DConnApp"
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         python scripts/verify_vectors.py
         exit $LASTEXITCODE
