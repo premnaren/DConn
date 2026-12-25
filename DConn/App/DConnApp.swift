@@ -112,6 +112,7 @@ enum DConnHeadlessEntry {
         let bob: DConnMeshNode
         let charlie: DConnMeshNode
         private(set) var passiveCaptures: [CapturedAirFrame] = []
+        private(set) var observerCaptures: [DConnObserverCapture] = []
         private var linkBobCharlieConnected = true
 
         init() throws {
@@ -163,6 +164,28 @@ enum DConnHeadlessEntry {
                 decoded: pkt,
                 containsLeakedLongTermKey: leaked
             ))
+            let epochNow = EpochManager().snapshot(at: currentDate).epoch
+            let logicalNode = resolveOriginLabel(for: pkt.senderID)
+            observerCaptures.append(DConnObserverCapture(
+                logicalNodeID: logicalNode,
+                epoch: epochNow,
+                packetTypeByte: pkt.type.rawValue,
+                ttl: pkt.ttl,
+                senderWireID: pkt.senderID,
+                recipientWireID: pkt.recipientID,
+                wireFrameBytes: rawFrame,
+                declaredNeighborListCount: 0
+            ))
+        }
+
+        private func resolveOriginLabel(for wireID: NetworkPresenceID) -> String {
+            for candidate in [alice, bob, charlie] {
+                if let accepted = try? candidate.identityManager.acceptedLocalPresenceIDs(at: currentDate),
+                   accepted.contains(wireID) {
+                    return candidate.label
+                }
+            }
+            return "unknown"
         }
 
         func relayFromAlice(_ initialFrames: [Data]) -> [String] {
@@ -194,7 +217,8 @@ enum DConnHeadlessEntry {
                 switch res {
                 case .noiseHandshakeProgressed(let reply, _),
                      .transitionProofAccepted(_, let reply),
-                     .privateMessageReceived(_, let reply):
+                     .privateMessageReceived(_, let reply),
+                     .verificationChallengeProcessed(_, let reply):
                     replyToAlice.append(contentsOf: reply)
                 default:
                     break
@@ -234,7 +258,8 @@ enum DConnHeadlessEntry {
                 switch res {
                 case .noiseHandshakeProgressed(let reply, _),
                      .transitionProofAccepted(_, let reply),
-                     .privateMessageReceived(_, let reply):
+                     .privateMessageReceived(_, let reply),
+                     .verificationChallengeProcessed(_, let reply):
                     replyToCharlie.append(contentsOf: reply)
                 default:
                     break
@@ -285,10 +310,14 @@ enum DConnHeadlessEntry {
                 return "Noise XX handshake flight processed"
             case .transitionProofAccepted(let r, _):
                 return "IdentityTransitionProof verified epoch=\(r.record.lastVerifiedEpoch) wireID=\(r.record.activeWirePresenceID.hexString)"
+            case .peerOutOfBandVerified(let peerFP):
+                return "Peer upgraded to .outOfBandVerified fp=\(peerFP.shortPrefixHex)…"
             case .privateMessageReceived(let pm, _):
                 return "Mode B PrivateMsg decrypted from peerFP=\(pm.senderFingerprint.shortPrefixHex)…: \"\(pm.content)\""
             case .deliveryReceiptReceived(let id, let rtype, _):
                 return "Noise receipt \(rtype) for \(id)"
+            case .verificationChallengeProcessed(let peerFP, _):
+                return "Out-of-band challenge signed for peerFP=\(peerFP.shortPrefixHex)…"
             case .relayedBlindly(let ptype, let sender, let ttl, _):
                 return "BLIND RELAY type=\(ptype) wireSender=\(sender.hexString) nextTTL=\(ttl) (cannot decrypt)"
             }
@@ -524,6 +553,14 @@ enum DConnHeadlessEntry {
                 } else {
                     print("Link BobRelay <-> Charlie is currently: \(env.isRelayLinkConnected ? "UP" : "DOWN"). Use `link up` or `link down`.")
                 }
+            case "verify":
+                do {
+                    let frames = try env.alice.initiateOutOfBandVerification(with: env.charlie.longTermPublicIdentity().fingerprint)
+                    print("Alice sent signed verification challenge to Charlie:")
+                    for ev in env.relayFromAlice(frames) { print(ev) }
+                } catch {
+                    print("Verify error (pair Alice <-> Charlie first with `pair`): \(error)")
+                }
             case "inbox":
                 for node in [env.alice, env.bob, env.charlie] {
                     print("-- \(node.label) --")
@@ -535,6 +572,12 @@ enum DConnHeadlessEntry {
                 for cap in env.passiveCaptures.suffix(12) {
                     print("  #\(cap.index) [\(cap.hop)] \(cap.decoded.type) \(cap.byteCount)B TTL=\(cap.decoded.ttl) src=\(cap.decoded.senderID.hexString) dst=\(cap.decoded.recipientID?.hexString ?? "broadcast") leak=\(cap.containsLeakedLongTermKey)")
                 }
+                let forbidden = [env.alice, env.bob, env.charlie].flatMap { node in
+                    let lt = node.longTermPublicIdentity()
+                    return [lt.noiseStaticPublicKey, lt.signingPublicKey, lt.fingerprint.rawData]
+                }
+                let report = PassiveObserverEvaluator.evaluate(captures: env.observerCaptures, forbiddenSecrets: forbidden)
+                print("  Metrics: distinctWireIDs=\(report.distinctSenderWireIDs) crossEpochMatchRate=\(report.crossEpochDirectIDMatchRate) exposedNeighborEdges=\(report.exposedNeighborEdges) originTTLs=\(report.observedOriginTTLs.sorted()) frameSizes=\(report.distinctFrameByteLengths.sorted()) secretLeaks=\(report.permanentSecretLeakCount)")
             case "wipe":
                 guard parts.count >= 2, let target = env.node(named: String(parts[1])) else {
                     print("Usage: wipe <alice|bob|charlie>")
@@ -572,6 +615,7 @@ enum DConnHeadlessEntry {
           announce                      Emit restricted announceV2 (identity-free 64B tagBlock)
           pub <alice|bob|charlie> <msg> Send Mode A Public Mesh broadcast across relays
           pair                          Establish Noise XX E2E session + IdentityTransitionProofs (Alice <-> Charlie)
+          verify                        Confirm peer identity out-of-band (.sessionAuthenticated -> .outOfBandVerified)
           dm <alice|charlie> <to> <msg> Send Mode B Private P2P encrypted message + delivery ACK
           rotate                        Advance epoch +3600s, emit announceV2 hints, and prove continuity over Noise
           link [up|down]                Simulate BobRelay <-> Charlie disconnection/reconnection

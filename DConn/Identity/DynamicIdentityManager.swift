@@ -460,6 +460,31 @@ public final class DynamicIdentityManager: Sendable {
         )
     }
 
+    /// Signs a domain-separated verification response message (`dconn-verify-resp-v1...`)
+    /// for out-of-band key fingerprint confirmation inside an established Noise session.
+    /// Rejects payloads lacking the explicit verification domain prefix so the signing key
+    /// cannot be invoked as an arbitrary oracle.
+    public func signVerificationChallengeMessage(_ message: Data) throws -> Data {
+        let requiredPrefix = Data("dconn-verify-resp-v1".utf8)
+        guard message.starts(with: requiredPrefix),
+              message.count > requiredPrefix.count + 16 else {
+            throw DynamicIdentityError.invalidBindingContextLength
+        }
+        var signingPrivData: Data = try state.withLock { state in
+            guard !state.isWiped else { throw DynamicIdentityError.identityWiped }
+            return Data(state.signingPrivateKey)
+        }
+        defer { IdentityDerivationService.zeroBytes(&signingPrivData) }
+
+        let signingKey: Curve25519.Signing.PrivateKey
+        do {
+            signingKey = try Curve25519.Signing.PrivateKey(rawRepresentation: signingPrivData)
+        } catch {
+            throw DynamicIdentityError.corruptedPersistedSecret
+        }
+        return try Data(signingKey.signature(for: message))
+    }
+
     /// Performs static Curve25519 Diffie-Hellman key agreement using the protected static
     /// private key without exposing private key bytes outside `DynamicIdentityManager`.
     public func performNoiseStaticKeyAgreement(withRemotePublicKey remotePublicKey: Data) throws -> Data {

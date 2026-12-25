@@ -345,6 +345,25 @@ public final class PeerAuthenticationManager: Sendable {
         }
     }
 
+    /// Upgrades an already session-authenticated peer to `.outOfBandVerified` after signed challenge check.
+    public func markOutOfBandVerified(fingerprint: IdentityFingerprint) {
+        state.withLock { state in
+            guard let existing = state.credentialsByFingerprint[fingerprint],
+                  existing.trustTier >= .sessionAuthenticated else { return }
+            state.credentialsByFingerprint[fingerprint] = TrustedPeerCredential(
+                fingerprint: existing.fingerprint,
+                noiseStaticPublicKey: existing.noiseStaticPublicKey,
+                signingPublicKey: existing.signingPublicKey,
+                pairwiseRecognitionKey: existing.pairwiseRecognitionKey,
+                isMutualTrust: existing.isMutualTrust,
+                trustTier: .outOfBandVerified,
+                lastHintedWirePresenceID: existing.lastHintedWirePresenceID,
+                lastAuthenticatedWirePresenceID: existing.lastAuthenticatedWirePresenceID,
+                lastAuthenticatedEpoch: existing.lastAuthenticatedEpoch
+            )
+        }
+    }
+
     public func purgeAll() {
         state.withLock { state in
             for key in Array(state.credentialsByFingerprint.keys) {

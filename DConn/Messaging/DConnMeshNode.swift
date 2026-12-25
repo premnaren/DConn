@@ -46,8 +46,10 @@ public enum DConnMeshIngressResult: Equatable, Sendable {
     case publicMessageReceived(DConnPublicMessage, relayFrames: [Data])
     case noiseHandshakeProgressed(outboundFrames: [Data], establishedPeer: IdentityFingerprint?)
     case transitionProofAccepted(IdentityTransitionResult, outboundFrames: [Data])
+    case peerOutOfBandVerified(fingerprint: IdentityFingerprint)
     case privateMessageReceived(DConnPrivateMessage, outboundReceiptFrames: [Data])
     case deliveryReceiptReceived(messageID: String, receiptType: DConnNoisePayloadType, peerFingerprint: IdentityFingerprint)
+    case verificationChallengeProcessed(peerFingerprint: IdentityFingerprint, outboundResponseFrames: [Data])
     case relayedBlindly(packetType: DConnMessageType, fromSender: NetworkPresenceID, remainingTTL: UInt8, forwardedFrames: [Data])
 }
 
@@ -62,6 +64,7 @@ public final class DConnMeshNode: Sendable {
         var pendingHandshakesByWireID: [NetworkPresenceID: DConnNoiseSession] = [:]
         var establishedSessionsByFingerprint: [IdentityFingerprint: DConnNoiseSession] = [:]
         var unverifiedSessionFingerprintByWireID: [NetworkPresenceID: IdentityFingerprint] = [:]
+        var pendingVerificationChallengesByFingerprint: [IdentityFingerprint: Data] = [:]
         var sentProofForSessionEpoch: [IdentityFingerprint: UInt64] = [:]
         var publicMessages: [DConnPublicMessage] = []
         var privateMessages: [DConnPrivateMessage] = []
@@ -262,7 +265,6 @@ public final class DConnMeshNode: Sendable {
     ) throws -> (message: DConnPrivateMessage, wireFrames: [Data]) {
         let evaluationDate = date ?? now()
         let active = try identityManager.currentIdentity(at: evaluationDate)
-        let timestampMs = Self.milliseconds(from: evaluationDate)
 
         guard let session = sessions.withLock({ $0.establishedSessionsByFingerprint[recipientFingerprint] }),
               session.isEstablished else {
@@ -290,6 +292,88 @@ public final class DConnMeshNode: Sendable {
             throw DConnMeshNodeError.encodingFailed
         }
 
+        let frames = try sendEncryptedPayloadWithProofIfNeeded(
+            .privateMessage(payload),
+            to: recipientFingerprint,
+            active: active,
+            session: session,
+            record: record,
+            evaluationDate: evaluationDate
+        )
+        sessions.withLock { $0.privateMessages.append(model) }
+        return (model, frames)
+    }
+
+    /// Sends an encrypted read receipt for `messageID` to an authenticated peer.
+    public func sendReadReceipt(
+        forMessageID messageID: String,
+        to recipientFingerprint: IdentityFingerprint,
+        at date: Date? = nil
+    ) throws -> [Data] {
+        let evaluationDate = date ?? now()
+        let active = try identityManager.currentIdentity(at: evaluationDate)
+        guard let session = sessions.withLock({ $0.establishedSessionsByFingerprint[recipientFingerprint] }),
+              session.isEstablished else {
+            throw DConnMeshNodeError.peerSessionNotEstablished
+        }
+        guard let record = transitionManager.continuityRecord(forFingerprint: recipientFingerprint) else {
+            throw DConnMeshNodeError.peerNotAuthenticated
+        }
+        let frames = try sendEncryptedPayloadWithProofIfNeeded(
+            .readReceipt(messageID: messageID),
+            to: recipientFingerprint,
+            active: active,
+            session: session,
+            record: record,
+            evaluationDate: evaluationDate
+        )
+        updatePrivateMessageState(id: messageID, to: .read(at: evaluationDate))
+        return frames
+    }
+
+    /// Initiates out-of-band identity key verification (`.verifyChallenge` -> `.outOfBandVerified`)
+    /// inside an already-established authenticated Noise session.
+    public func initiateOutOfBandVerification(
+        with recipientFingerprint: IdentityFingerprint,
+        at date: Date? = nil
+    ) throws -> [Data] {
+        let evaluationDate = date ?? now()
+        let active = try identityManager.currentIdentity(at: evaluationDate)
+        guard let session = sessions.withLock({ $0.establishedSessionsByFingerprint[recipientFingerprint] }),
+              session.isEstablished else {
+            throw DConnMeshNodeError.peerSessionNotEstablished
+        }
+        guard let record = transitionManager.continuityRecord(forFingerprint: recipientFingerprint) else {
+            throw DConnMeshNodeError.peerNotAuthenticated
+        }
+
+        let nonce = IdentityDerivationService.secureRandomBytes(32)
+        guard let challenge = DConnVerifyChallengePayload(
+            noiseStaticPublicKeyHex: identityManager.longTermPublicIdentity.noiseStaticPublicKey.dconnHexString(),
+            nonce: nonce
+        ) else {
+            throw DConnMeshNodeError.encodingFailed
+        }
+        sessions.withLock { $0.pendingVerificationChallengesByFingerprint[recipientFingerprint] = nonce }
+        return try sendEncryptedPayloadWithProofIfNeeded(
+            .verifyChallenge(challenge),
+            to: recipientFingerprint,
+            active: active,
+            session: session,
+            record: record,
+            evaluationDate: evaluationDate
+        )
+    }
+
+    private func sendEncryptedPayloadWithProofIfNeeded(
+        _ payload: DConnNoisePayload,
+        to recipientFingerprint: IdentityFingerprint,
+        active: DynamicEpochIdentity,
+        session: DConnNoiseSession,
+        record: PeerContinuityRecord,
+        evaluationDate: Date
+    ) throws -> [Data] {
+        let timestampMs = Self.milliseconds(from: evaluationDate)
         var frames: [Data] = []
         let lastProofEpoch = sessions.withLock { $0.sentProofForSessionEpoch[recipientFingerprint] }
         if lastProofEpoch != active.epoch, let bindingContext = session.handshakeHash {
@@ -308,16 +392,15 @@ public final class DConnMeshNode: Sendable {
             sessions.withLock { $0.sentProofForSessionEpoch[recipientFingerprint] = active.epoch }
         }
 
-        let dmFrames = try encryptNoisePayloadFrames(
-            .privateMessage(payload),
+        let payloadFrames = try encryptNoisePayloadFrames(
+            payload,
             over: session,
             senderWireID: active.networkPresenceID,
             recipientWireID: record.activeWirePresenceID,
             timestampMs: timestampMs
         )
-        frames.append(contentsOf: dmFrames)
-        sessions.withLock { $0.privateMessages.append(model) }
-        return (model, frames)
+        frames.append(contentsOf: payloadFrames)
+        return frames
     }
 
     /// Rotates local epoch identity if needed and prepares an identity-free restricted announce
@@ -713,7 +796,46 @@ public final class DConnMeshNode: Sendable {
             updatePrivateMessageState(id: messageID, to: .read(at: evaluationDate))
             return .deliveryReceiptReceived(messageID: messageID, receiptType: .readReceipt, peerFingerprint: peerFingerprint)
 
-        case .authenticatedPeerState, .verifyChallenge, .verifyResponse:
+        case .verifyChallenge(let challenge):
+            guard verifiedFingerprint != nil,
+                  challenge.noiseStaticPublicKeyHex == expectedStaticKey.dconnHexString(),
+                  let signedMsg = DConnVerifyResponsePayload.signedMessage(
+                      noiseStaticPublicKeyHex: challenge.noiseStaticPublicKeyHex,
+                      nonce: challenge.nonce
+                  ),
+                  let sig = try? identityManager.signVerificationChallengeMessage(signedMsg),
+                  let response = DConnVerifyResponsePayload(
+                      noiseStaticPublicKeyHex: challenge.noiseStaticPublicKeyHex,
+                      nonce: challenge.nonce,
+                      signature: sig
+                  ),
+                  let responseFrames = try? encryptNoisePayloadFrames(
+                      .verifyResponse(response),
+                      over: session,
+                      senderWireID: localIdentity.networkPresenceID,
+                      recipientWireID: packet.senderID,
+                      timestampMs: timestampMs
+                  ) else {
+                return .droppedDuplicateOrSelfOrInvalid
+            }
+            return .verificationChallengeProcessed(
+                peerFingerprint: peerFingerprint,
+                outboundResponseFrames: responseFrames
+            )
+
+        case .verifyResponse(let response):
+            guard verifiedFingerprint != nil,
+                  let expectedNonce = sessions.withLock({ $0.pendingVerificationChallengesByFingerprint.removeValue(forKey: peerFingerprint) }),
+                  IdentityDerivationService.constantTimeEquals(response.nonce, expectedNonce),
+                  response.noiseStaticPublicKeyHex == identityManager.longTermPublicIdentity.noiseStaticPublicKey.dconnHexString(),
+                  let record = transitionManager.continuityRecord(forFingerprint: peerFingerprint),
+                  response.verifySignature(signingPublicKey: record.pinnedSigningPublicKey) else {
+                return .droppedDuplicateOrSelfOrInvalid
+            }
+            peerAuthentication.markOutOfBandVerified(fingerprint: peerFingerprint)
+            return .peerOutOfBandVerified(fingerprint: peerFingerprint)
+
+        case .authenticatedPeerState:
             return .droppedDuplicateOrSelfOrInvalid
         }
     }
