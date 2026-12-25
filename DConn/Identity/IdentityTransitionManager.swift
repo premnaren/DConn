@@ -9,7 +9,11 @@
 // routing aliases across epoch transitions.
 //
 
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto
+#endif
 import Foundation
 import Synchronization
 

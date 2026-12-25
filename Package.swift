@@ -11,6 +11,16 @@ let package = Package(
     ],
     products: [
         .library(
+            name: "DConnCore",
+            targets: [
+                "DConnIdentity",
+                "DConnSecurity",
+                "DConnPrivacy",
+                "DConnNetworking",
+                "DConnMessaging"
+            ]
+        ),
+        .library(
             name: "DConnIdentity",
             targets: ["DConnIdentity"]
         ),
@@ -31,6 +41,10 @@ let package = Package(
             targets: ["DConnMessaging"]
         ),
         .library(
+            name: "DConnApple",
+            targets: ["DConnApple"]
+        ),
+        .library(
             name: "DConnUI",
             targets: ["DConnUI"]
         ),
@@ -39,10 +53,16 @@ let package = Package(
             targets: ["DConnApp"]
         )
     ],
+    dependencies: [
+        .package(url: "https://github.com/apple/swift-crypto.git", from: "3.10.0")
+    ],
     targets: [
-        // Layer 2: Dynamic & Long-Term Identity (zero BLE/UI dependencies)
+        // Layer 2: Dynamic & Long-Term Identity (zero BLE/UI/Keychain dependencies)
         .target(
             name: "DConnIdentity",
+            dependencies: [
+                .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.windows, .linux]))
+            ],
             path: "DConn/Identity"
         ),
         // Layer 4: Cryptographic Session & Key Management boundaries
@@ -88,6 +108,18 @@ let package = Package(
             ],
             path: "DConn/UI"
         ),
+        // Apple Platform Adapters: Keychain (`Security`), future CoreBluetooth & iOS lifecycle (`DConnApple`)
+        .target(
+            name: "DConnApple",
+            dependencies: [
+                "DConnIdentity",
+                "DConnSecurity",
+                "DConnPrivacy",
+                "DConnNetworking",
+                "DConnMessaging"
+            ],
+            path: "DConn/Apple"
+        ),
         // Layer 1 (Application Entry): App Shell & Wiring
         .executableTarget(
             name: "DConnApp",
@@ -97,17 +129,21 @@ let package = Package(
                 "DConnPrivacy",
                 "DConnNetworking",
                 "DConnMessaging",
-                "DConnUI"
+                .target(name: "DConnApple", condition: .when(platforms: [.iOS, .macOS])),
+                .target(name: "DConnUI", condition: .when(platforms: [.iOS, .macOS]))
             ],
             path: "DConn/App",
             exclude: [
                 "Supporting"
             ]
         ),
-        // Isolated Unit Tests for Dynamic Identity Layer
+        // Isolated Unit Tests for Dynamic Identity Layer (includes test-only InMemoryIdentitySecretStore)
         .testTarget(
             name: "DConnIdentityTests",
-            dependencies: ["DConnIdentity"],
+            dependencies: [
+                "DConnIdentity",
+                .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.windows, .linux]))
+            ],
             path: "Tests/DConnIdentityTests"
         )
     ],

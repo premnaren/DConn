@@ -1,5 +1,10 @@
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto
+#endif
 import Foundation
+import Synchronization
 import Testing
 @testable import DConnIdentity
 
@@ -343,15 +348,14 @@ private extension SecretStoreReadResult {
     }
 }
 
-private final class TransitionEventRecorder: @unchecked Sendable {
-    private let lock = NSLock()
-    private var storage: [IdentityEpochTransitionEvent] = []
+private final class TransitionEventRecorder: Sendable {
+    private let storage = Mutex<[IdentityEpochTransitionEvent]>([])
 
     var events: [IdentityEpochTransitionEvent] {
-        lock.withLock { storage }
+        storage.withLock { $0 }
     }
 
     func record(_ event: IdentityEpochTransitionEvent) {
-        lock.withLock { storage.append(event) }
+        storage.withLock { $0.append(event) }
     }
 }

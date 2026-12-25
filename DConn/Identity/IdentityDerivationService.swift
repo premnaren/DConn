@@ -11,7 +11,11 @@
 // - Transition Binding:    Canonical fixed-width preimage signed by Ed25519
 //
 
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto
+#endif
 import Foundation
 
 /// Cryptographic sizes and explicit domain separation constants for DConn identity.

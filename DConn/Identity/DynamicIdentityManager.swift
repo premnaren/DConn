@@ -10,7 +10,11 @@
 // 5. Controlled epoch transition & grace-window cleanup
 //
 
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto
+#endif
 import Foundation
 import Synchronization
 
