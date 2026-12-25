@@ -13,20 +13,22 @@ DConn/
 │   ├── Identity/                  # DConnIdentity: DynamicIdentityManager, EpochManager,
 │   │                              #   IdentityDerivationService, IdentityTransitionManager,
 │   │                              #   PeerAuthenticationManager, IdentitySecretStore
-│   ├── Security/                  # DConnSecurity: DConnNoisePayload codecs & cryptographic boundaries
+│   ├── Security/                  # DConnSecurity: DConnNoiseEngine (Noise XX/X) & DConnNoisePayload codecs
 │   ├── Privacy/                   # DConnPrivacy: DConnMessagePadding, RestrictedAnnouncementPolicy,
 │   │                              #   MetadataPrivacyManager
-│   ├── Networking/                # DConnNetworking: DConnWireCoding, DConnPacket, DConnPacketCodec (v1/v2/v3)
-│   ├── Messaging/                 # DConnMessaging: Mode A/B models & thread-safe DConnMessageDeduplicator
+│   ├── Networking/                # DConnNetworking: DConnWireCoding, DConnPacket, DConnPacketCodec,
+│   │                              #   DConnFragmentation, DConnRelayPolicy
+│   ├── Messaging/                 # DConnMessaging: Mode A/B models, Deduplicator, DConnMeshNode router
 │   ├── Apple/                     # DConnApple: KeychainIdentitySecretStore & future CoreBluetooth adapters
 │   ├── UI/                        # DConnUI: SwiftUI presentation shell (`#Preview` ready)
 │   └── App/                       # DConnApp: Entry point, Info.plist, DConn.entitlements
-└── Tests/                         # 65 Swift Testing tests across 5 DConnCore suites:
-    ├── DConnIdentityTests/        # 47 tests + test-only InMemoryIdentitySecretStore
-    ├── DConnPrivacyTests/         # 4 tests (padding buckets, restricted TLV, metadata privacy)
-    ├── DConnNetworkingTests/      # 5 tests (TLV, v1/v2/v3 framing, skew & restricted policy)
-    ├── DConnSecurityTests/        # 5 tests (Noise payloads, verify signatures, 0x26 transition proofs)
-    └── DConnMessagingTests/       # 4 tests (deterministic public IDs, deduplicator capacity/TTL/concurrency)
+└── Tests/                         # 74 Swift Testing tests across 5 DConnCore targets + DConnTestSupport:
+    ├── DConnTestSupport/          # Shared InMemoryIdentitySecretStore (never linked by production products)
+    ├── DConnIdentityTests/        # 47 tests (epoch, derivation, identity lifecycle, transition proofs, tags)
+    ├── DConnSecurityTests/        # 10 tests (Noise XX/X handshakeHash binding, replay bitmap, payloads)
+    ├── DConnNetworkingTests/      # 8 tests (TLV, v1/v2/v3 framing, fragmentation, relay policy)
+    ├── DConnMessagingTests/       # 5 tests (deterministic public IDs, deduplicator, 3-node multi-hop + rotation)
+    └── DConnPrivacyTests/         # 4 tests (padding buckets, restricted TLV, metadata privacy)
 ```
 
 The untouched upstream BitChat repository (pinned at commit `18cfe41e06418dd5aec1818c29a17c765a8dd5de`) is preserved separately on the `bitchat-reference` Git branch.
@@ -58,7 +60,7 @@ The untouched upstream BitChat repository (pinned at commit `18cfe41e06418dd5aec
 # Build DConn targets
 swift build
 
-# Run all cross-platform DConnCore tests (65 tests across 5 targets)
+# Run all cross-platform DConnCore tests (74 tests across 5 targets)
 swift test
 
 # Optional: inspect or run the original BitChat baseline in an isolated worktree

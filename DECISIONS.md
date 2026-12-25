@@ -48,6 +48,6 @@
   1. Export umbrella product `DConnCore` covering platform-independent targets (`DConnIdentity`, `DConnSecurity`, `DConnPrivacy`, `DConnNetworking`, `DConnMessaging`).
   2. Introduce `DConnApple` (`DConn/Apple/`) owning Apple-specific adapters (`KeychainIdentitySecretStore`, future CoreBluetooth transport & iOS lifecycle) and condition `DConnApple`/`DConnUI` dependencies in `DConnApp` on `[.iOS, .macOS]`.
   3. Condition `apple/swift-crypto` (`Crypto`) in `Package.swift` on `[.windows, .linux]` paired with `#if canImport(CryptoKit) import CryptoKit #else import Crypto #endif`, preserving direct native `CryptoKit` linkage on Apple OSes.
-  4. Relocate `InMemoryIdentitySecretStore` strictly into `Tests/DConnIdentityTests/Support/InMemoryIdentitySecretStore.swift` so no production build can accidentally reference it.
+  4. Relocate `InMemoryIdentitySecretStore` strictly into `Tests/DConnTestSupport/InMemoryIdentitySecretStore.swift` (linked only by test targets) so no production build can accidentally reference it.
 - **Consequence:** Production Apple targets require `KeychainIdentitySecretStore` exclusively, core logic shares identical cryptographic primitives on Apple (`CryptoKit`) and Windows (`CCryptoBoringSSL`), and non-Apple CI validates core logic continuously via `.github/workflows/windows.yml`.
 
