@@ -75,7 +75,10 @@ jobs:
         run: swift test -Xcc -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
 
       - name: Verify headless DConnApp CLI self-check
-        run: swift run -Xcc -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH DConnApp
+        shell: powershell
+        run: |
+          $binDir = swift build --show-bin-path -Xcc -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
+          & (Join-Path $binDir "DConnApp.exe")
 
       - name: Set up Python for independent vector and boundary check
         uses: actions/setup-python@v5
