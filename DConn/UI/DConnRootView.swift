@@ -48,4 +48,8 @@ public struct DConnRootView: View {
         }
     }
 }
+
+#Preview {
+    DConnRootView()
+}
 #endif

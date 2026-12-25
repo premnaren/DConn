@@ -45,10 +45,11 @@
 
 ## Stage H — Phase 1 BLE Preparation Plan (Next After macOS Gate Passes)
 
+See [`PHASE_1_BLE_PLAN.md`](PHASE_1_BLE_PLAN.md) for the complete source-verified Stage H1 upstream slice, dependency audit, and physical iOS target setup:
 1. Execute macOS Phase 0 validation gate (`swift test` on `bitchat-reference` worktree + `swift build` and `swift test --filter DConnIdentityTests` on `main`).
-2. Inspect and selectively adapt only Phase 1 upstream components from `bitchat-reference` into `DConnNetworking` (`BITCHAT_REUSE_MAP.md`):
-   - Logging / binary foundations (`BitLogger` / minimal binary framing, without BitChat identifiers)
-   - Minimal `BLELinkLayer`, `BLERadioController`, and `BLEConnectionScheduler` configured strictly with DConn GATT UUIDs (`D8C0AA01-...` / `D8C0AA02-...`)
+2. Inspect and selectively adapt only Phase 1 upstream components from `bitchat-reference` into `DConnNetworking` (`BITCHAT_REUSE_MAP.md`, `PHASE_1_BLE_PLAN.md`):
+   - Logging (`BitLogger` sanitized categories) + `BoundedCache` + BLE-only `DConnTransportConfig` + packet/buffer helpers
+   - `BLELinkLayer` (`+CentralRole`, `+PeripheralRole`), `BLERadioController`, `BLEConnectionScheduler`, `BLELinkStateStore`, configured strictly with DConn GATT UUIDs (`D8C0AA01-...` / `D8C0AA02-...`)
    - Exclusions preserved: zero Nostr, Tor/Arti, Cashu, Push Gateway, or multi-hop gossip routing in Phase 1.
 3. Verify two-iPhone discovery, connection lifecycle, and valid DConn packet exchange without internet or permanent identity emission.
 
