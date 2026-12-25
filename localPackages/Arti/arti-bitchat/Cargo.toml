@@ -1,0 +1,39 @@
+[package]
+name = "arti-bitchat"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.90"
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+# Arti core - minimal features for client-only SOCKS proxy + .onion relays
+arti-client = { version = "0.38", default-features = false, features = [
+    "tokio",
+    "rustls",
+    "onion-service-client",
+] }
+
+# Async runtime
+tokio = { version = "1", default-features = false, features = [
+    "rt-multi-thread",
+    "net",
+    "sync",
+    "time",
+    "macros",
+] }
+
+# Tor runtime compatibility
+tor-rtcompat = { version = "0.38", default-features = false, features = ["tokio"] }
+
+# FFI utilities
+libc = "0.2"
+once_cell = "1"
+
+# Logging (compiled out in release builds — no subscriber is registered)
+tracing = { version = "0.1", default-features = false, features = ["release_max_level_off", "max_level_off"] }
+log = { version = "0.4", features = ["release_max_level_off"] }
+
+[features]
+default = []

@@ -1,0 +1,21 @@
+# Keep Fly.io Docker build context tiny — only upload push-gateway + BitSecp256k1.
+*
+!localPackages/
+localPackages/*
+!localPackages/BitSecp256k1/
+!localPackages/BitSecp256k1/**
+localPackages/BitSecp256k1/.build/
+localPackages/BitSecp256k1/.build/**
+localPackages/BitSecp256k1/.swiftpm/
+localPackages/BitSecp256k1/.swiftpm/**
+!push-gateway/
+!push-gateway/**
+push-gateway/.build/
+push-gateway/.build/**
+push-gateway/.swiftpm/
+push-gateway/.swiftpm/**
+push-gateway/data/
+push-gateway/data/**
+push-gateway/.env
+**/*.p8
+**/.DS_Store

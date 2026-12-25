@@ -1,0 +1,908 @@
+import BitLogger
+import Combine
+import Foundation
+import Observation
+import Synchronization
+import Tor
+
+/// Composite key isolating Nostr WebSocket connections by both canonical relay
+/// URL and Tor SOCKS5 stream-isolation context (`.nostrDM`, `.nostrGeo(...)`,
+/// `.nostrCourier`, etc.) so permanent account DMs, per-geohash channels/DMs,
+/// and throwaway courier drops never share a WebSocket or Tor exit circuit.
+struct RelayPoolKey: Hashable, Sendable {
+    let url: String
+    let context: TorURLSession.IsolationContext
+
+    init(url: String, context: TorURLSession.IsolationContext = .nostrDM) {
+        self.url = url
+        self.context = context
+    }
+
+    var pipelineKey: String {
+        context == .nostrDM ? url : "\(context.rawValue)|\(url)"
+    }
+}
+
+/// Manages WebSocket connections to Nostr relays
+@Observable
+@MainActor
+final class NostrRelayManager {
+    static let shared = NostrRelayManager()
+    // Track gift-wraps (kind 1059) we initiated so we can log OK acks at info.
+    // Bounded FIFO so relays that never ack cannot grow this set unboundedly
+    // across long sessions.
+    static let pendingGiftWrapTracker = NostrPendingGiftWrapTracker(capacity: 512)
+    static var pendingGiftWrapIDs: Set<String> { pendingGiftWrapTracker.ids }
+    static var pendingGiftWrapOrder: [String] { pendingGiftWrapTracker.order }
+    static func registerPendingGiftWrap(id: String) {
+        pendingGiftWrapTracker.register(id: id)
+    }
+    static func removePendingGiftWrap(id: String) -> Bool {
+        pendingGiftWrapTracker.remove(id: id)
+    }
+    static func clearPendingGiftWraps() {
+        pendingGiftWrapTracker.clear()
+    }
+
+    struct Relay: Identifiable {
+        let id = UUID()
+        let url: String
+        var isolationContext: TorURLSession.IsolationContext = .nostrDM
+        var isConnected: Bool = false
+        var lastError: Error?
+        var messagesSent: Int = 0
+        var messagesReceived: Int = 0
+        var reconnectAttempts: Int = 0
+        var lastDisconnectedAt: Date?
+        var nextReconnectTime: Date?
+    }
+
+    // Built-in relays carry private-message envelopes (kind 1059) and courier
+    // drops (kind 1401) over Tor and clearnet, so avoid relays known to block
+    // Tor exit nodes, reject those kinds, or shadow-drop kind 1059 readback.
+    nonisolated static let builtInRelays = [
+        "wss://relay.primal.net",
+        "wss://relay.ditto.pub",
+        "wss://nostr.bitcoiner.social",
+        "wss://nostr.data.haus"
+        // For local testing, you can add: "ws://localhost:8080"
+    ]
+    /// Exposed so the relay settings UI can reject re-adding a built-in.
+    /// `nonisolated` because it is an immutable constant with no actor state.
+    nonisolated static let builtInRelayURLs = Set(
+        builtInRelays.compactMap { NostrRelayURL.normalized($0) }
+    )
+
+    /// The relays private messages target: the built-in set plus any added by
+    /// hand. Four hardcoded hostnames are four names for a censor to block, so
+    /// the added ones are what keeps this reachable without a new build.
+    @ObservationIgnored var defaultRelays: [String] = []
+    @ObservationIgnored var defaultRelaySet: Set<String> = []
+
+    /// False while network activation is blocked; `sendEvent` then drops events.
+    var isNetworkActivationAllowed: Bool { dependencies.activationAllowed() }
+
+    func reloadDefaultRelays() {
+        var seen = Set<String>()
+        defaultRelays = (Self.builtInRelays + dependencies.customRelays())
+            .compactMap { NostrRelayURL.normalized($0) }
+            .filter { seen.insert($0).inserted }
+        defaultRelaySet = Set(defaultRelays)
+    }
+
+    // Kept `@ObservationIgnored`: no UI observes `relays`, and mutating per-relay
+    // packet counters (`messagesReceived`/`messagesSent`) on every frame must
+    // not churn observation tracking on the main actor.
+    @ObservationIgnored var relayStates: [Relay] = []
+    @ObservationIgnored var relayIndexByKey: [RelayPoolKey: Int] = [:]
+    @ObservationIgnored var knownNormalizedURLs = Set<String>()
+    var relays: [Relay] {
+        let receivedCounts = inboundRouter.receivedCountsSnapshot()
+        guard !receivedCounts.isEmpty else { return relayStates }
+        return relayStates.map { relay in
+            let key = RelayPoolKey(url: relay.url, context: relay.isolationContext)
+            guard let count = receivedCounts[key.pipelineKey], count != relay.messagesReceived else {
+                return relay
+            }
+            var copy = relay
+            copy.messagesReceived = count
+            return copy
+        }
+    }
+
+    func appendRelayIfMissing(_ key: RelayPoolKey) {
+        guard relayIndexByKey[key] == nil else { return }
+        relayIndexByKey[key] = relayStates.count
+        knownNormalizedURLs.insert(key.url)
+        relayStates.append(Relay(url: key.url, isolationContext: key.context))
+    }
+
+    func removeRelayPools(in keys: Set<RelayPoolKey>) {
+        guard !keys.isEmpty else { return }
+        relayStates.removeAll { keys.contains(RelayPoolKey(url: $0.url, context: $0.isolationContext)) }
+        relayIndexByKey.removeAll(keepingCapacity: true)
+        knownNormalizedURLs.removeAll(keepingCapacity: true)
+        for (idx, relay) in relayStates.enumerated() {
+            let key = RelayPoolKey(url: relay.url, context: relay.isolationContext)
+            relayIndexByKey[key] = idx
+            knownNormalizedURLs.insert(relay.url)
+        }
+        inboundRouter.dropRelayReceivedCounts(for: Set(keys.map(\.pipelineKey)))
+    }
+
+    var isConnected = false
+    /// Whether a relay that carries private messages in the `.nostrDM` pool is
+    /// connected. DMs target the default (gift-wrap-capable) relay set on
+    /// `.nostrDM`, so a connected geohash/courier/custom relay alone must not count.
+    var isDMRelayConnected = false
+    /// Whether a default relay in the `.nostrFeed` pool is connected. These
+    /// pools open on demand and close when idle, so a connected `.nostrDM`
+    /// relay says nothing about them.
+    var isFeedRelayConnected = false
+
+    @ObservationIgnored let dependencies: NostrRelayManagerDependencies
+    @ObservationIgnored var allowDefaultRelays: Bool = false
+    @ObservationIgnored let defaultRelayPolicySubject = PassthroughSubject<Bool, Never>()
+    var defaultRelayPolicyPublisher: AnyPublisher<Bool, Never> {
+        defaultRelayPolicySubject.eraseToAnyPublisher()
+    }
+    @ObservationIgnored var hasMutualFavorites: Bool = false
+    @ObservationIgnored var hasLocationPermission: Bool = false
+    @ObservationIgnored var hasNostrGroups: Bool = false
+    @ObservationIgnored var hasFollowedAuthors: Bool = false
+    @ObservationIgnored var connections: [RelayPoolKey: NostrRelayConnectionProtocol] = [:]
+    /// Per-context live connection count for dynamic `.nostrGeo` pools so
+    /// `syncActiveGeohashContexts` runs in O(activeGeoContexts) instead of
+    /// scanning all `connections.keys` on every socket open/close.
+    @ObservationIgnored private var activeGeohashContextCounts: [TorURLSession.IsolationContext: Int] = [:]
+    @ObservationIgnored var subscriptions: [RelayPoolKey: Set<String>] = [:] // pool key -> active subscription IDs
+    struct PendingSubscription {
+        let messageString: String // encoded REQ JSON
+        let queuedAt: Date
+        let sequence: UInt64
+    }
+    @ObservationIgnored var pendingSubscriptions: [RelayPoolKey: [String: PendingSubscription]] = [:] // pool key -> (subscription id -> pending REQ)
+    @ObservationIgnored var pendingSubscriptionSequence: UInt64 = 0
+    @ObservationIgnored var messageHandlers: [String: (NostrEvent) -> Void] = [:]
+    @ObservationIgnored var inboundEventLogCount = 0
+    // Coalesce duplicate subscribe requests for the same id within a short window.
+    @ObservationIgnored let subscribeCoalesceInterval: TimeInterval = 1.0
+    @ObservationIgnored var subscribeCoalesce: [String: Date] = [:]
+    @ObservationIgnored var pendingTorConnectionKeys = Set<RelayPoolKey>()
+    @ObservationIgnored var awaitingTorForConnections = false
+    @ObservationIgnored var torReadyWaitAttempts = 0
+    @ObservationIgnored var cancellables = Set<AnyCancellable>()
+
+    struct SubscriptionRequestState: Equatable {
+        let messageString: String
+        var relayURLs: Set<String>
+        let usesDefaultRelays: Bool
+        let isolationContext: TorURLSession.IsolationContext
+    }
+    @ObservationIgnored var subscriptionRequestState: [String: SubscriptionRequestState] = [:]
+
+    @ObservationIgnored var eoseTrackers: [String: NostrRelayEOSETracker] = [:]
+    @ObservationIgnored var eoseTrackerEpoch = 0
+    struct ParkedEOSECallback {
+        let epoch: Int
+        let allowsEOSEGrace: Bool
+        var callback: () -> Void
+    }
+    @ObservationIgnored var pendingEOSECallbacks: [String: ParkedEOSECallback] = [:]
+
+    // Bounded lookup from derived per-geohash Nostr pubkey hex -> canonical geohash
+    // so outbound Geohash DMs & ACKs route on `.nostrGeo(geohash)` instead of `.nostrDM`.
+    private static let derivedGeohashIdentityCap = 128
+    @ObservationIgnored private var geohashByDerivedPubkeyHex: [String: String] = [:]
+    @ObservationIgnored private var derivedPubkeyInsertionOrder: [String] = []
+
+    func recordDerivedGeohashIdentity(pubkeyHex: String, geohash: String) {
+        let normPub = pubkeyHex.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let normGeo = geohash.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !normPub.isEmpty, !normGeo.isEmpty else { return }
+        if geohashByDerivedPubkeyHex[normPub] == nil {
+            derivedPubkeyInsertionOrder.append(normPub)
+            while derivedPubkeyInsertionOrder.count > Self.derivedGeohashIdentityCap {
+                let evicted = derivedPubkeyInsertionOrder.removeFirst()
+                geohashByDerivedPubkeyHex.removeValue(forKey: evicted)
+            }
+        }
+        geohashByDerivedPubkeyHex[normPub] = normGeo
+    }
+
+    func geohash(forDerivedPubkeyHex pubkeyHex: String) -> String? {
+        geohashByDerivedPubkeyHex[pubkeyHex.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()]
+    }
+
+    // Message queue for reliability
+    struct PendingSend {
+        var event: NostrEvent
+        var pendingPools: Set<RelayPoolKey>
+        var encodedMessage: String? = nil
+        var requiresLocationAuthorization: Bool
+        var enqueuedAt: Date
+        var retryCountByPool: [RelayPoolKey: Int] = [:]
+    }
+    @ObservationIgnored var messageQueue: [PendingSend] = []
+
+    struct FireAndForgetWriteKey: Hashable {
+        let eventID: String
+        let poolKey: RelayPoolKey
+
+        static func == (lhs: FireAndForgetWriteKey, rhs: FireAndForgetWriteKey) -> Bool {
+            lhs.eventID == rhs.eventID && lhs.poolKey == rhs.poolKey
+        }
+
+        func hash(into hasher: inout Hasher) {
+            hasher.combine(eventID)
+            hasher.combine(poolKey)
+        }
+    }
+
+    struct InFlightFireAndForgetWrite {
+        let token: UUID
+        let connectionID: ObjectIdentifier
+        let event: NostrEvent
+        let encodedMessage: String
+        let poolKey: RelayPoolKey
+        let requiresLocationAuthorization: Bool
+        let enqueuedAt: Date
+        let retryCount: Int
+    }
+    @ObservationIgnored var inFlightFireAndForgetWrites: [FireAndForgetWriteKey: InFlightFireAndForgetWrite] = [:]
+
+    /// Non-queued sends whose callers require relay durability via NIP-01 `OK`.
+    struct ConfirmedSendState {
+        let token: UUID
+        let event: NostrEvent
+        var awaitingPools: Set<RelayPoolKey>
+        var awaitingConnectPools: Set<RelayPoolKey>
+        var pendingOKCountByPool: [RelayPoolKey: Int]
+        // A replaced attempt's unfinished writes can still fail locally. Track
+        // their callbacks separately from relay OKs, which only carry an event ID.
+        var pendingWriteTokensByPool: [RelayPoolKey: Set<UUID>]
+        var completion: ((Bool) -> Void)?
+    }
+    @ObservationIgnored var confirmedSends: [String: ConfirmedSendState] = [:]
+    @ObservationIgnored var pendingSendDropCount = 0
+    @ObservationIgnored let encoder = JSONEncoder()
+    var shouldUseTor: Bool { dependencies.userTorEnabled() }
+
+    // Exponential backoff & failure classification policy
+    @ObservationIgnored let backoffPolicy: NostrRelayBackoffPolicy = .default
+    var maxReconnectAttempts: Int { backoffPolicy.maxReconnectAttempts }
+
+    // Bump generation to invalidate scheduled reconnects when we reset/disconnect
+    @ObservationIgnored var connectionGeneration: Int = 0
+    /// Per-pool cancellation tokens for scheduled idle teardowns of non-standing relays.
+    @ObservationIgnored var idleTeardownTokens: [RelayPoolKey: UUID] = [:]
+    enum KeepalivePhase {
+        case sleeping
+        case awaitingPong
+    }
+
+    struct KeepaliveState {
+        let token: UUID
+        let connection: NostrRelayConnectionProtocol
+        let generation: Int
+        var phase: KeepalivePhase
+        var task: Task<Void, Never>?
+    }
+
+    /// Per-pool keepalive sleep/pong-timeout state and cancellation tokens.
+    @ObservationIgnored var keepalives: [RelayPoolKey: KeepaliveState] = [:]
+    /// Controls background and send-timeout keepalive probing; disabled by default
+    /// under XCTest so `dependencies.scheduleAfter` assertions stay isolated unless
+    /// a test opts in.
+    @ObservationIgnored var isKeepaliveEnabled: Bool = !TestEnvironment.isRunningTests
+    @ObservationIgnored var keepaliveIntervalSeconds: TimeInterval = NostrRelayManager.defaultKeepalivePingIntervalSeconds
+    @ObservationIgnored var keepalivePongTimeoutSeconds: TimeInterval = NostrRelayManager.defaultKeepalivePongTimeoutSeconds
+    /// Per-pool initial connect timeout tasks.
+    @ObservationIgnored var connectTimeoutTasks: [RelayPoolKey: Task<Void, Never>] = [:]
+    /// Initial handshake + ping deadline before treating a connect attempt as timed out.
+    @ObservationIgnored var connectPingTimeoutSeconds: TimeInterval = NostrRelayManager.defaultConnectPingTimeoutSeconds
+    /// Tracks standing `.nostrDM` pools that failed in the current Tor circuit
+    /// wave so we rotate the `.nostrDM` circuit once all attempts in a wave fail.
+    @ObservationIgnored var dmTorFailedPoolsInCurrentWave = Set<RelayPoolKey>()
+    /// Consecutive full `.nostrDM` relay failure waves over Tor while no DM
+    /// relay is connected; reaching the threshold triggers an Arti restart to
+    /// recover silently blackholed guard connections.
+    @ObservationIgnored var dmTorFailedWaveCount: Int = 0
+    /// Rate-limits automatic Arti restarts triggered by consecutive all-DM-relay
+    /// failures while Tor still reports ready.
+    @ObservationIgnored var lastStalledTorRestartAt: Date? = nil
+    /// Stalled-Tor restarts since a DM relay last connected. Each one doubles
+    /// the wait before the next, so a relay-side block cannot keep Arti in a
+    /// fixed restart loop.
+    @ObservationIgnored var consecutiveStalledTorRestarts: Int = 0
+    /// Rate-limits immediate reconnect kicks triggered by outbound DM sends
+    /// while no DM relay is connected or connecting.
+    @ObservationIgnored var lastSendTriggeredRecoveryAt: Date? = nil
+
+    enum RelaySecurityError: LocalizedError {
+        case forgedSignatureFlood
+
+        var errorDescription: String? {
+            switch self {
+            case .forgedSignatureFlood:
+                return "Relay disconnected after exceeding invalid signature strike threshold"
+            }
+        }
+    }
+
+    /// Per-pool rolling strike window and escalating cooldown state for relays
+    /// sending events that fail BIP-340 Schnorr signature verification.
+    struct InvalidSignatureStrikeState {
+        var strikeTimestamps: [Date] = []
+        var escalationCount: Int = 0
+        var cooldownUntil: Date?
+        var connectedAt: Date?
+    }
+    @ObservationIgnored var invalidSignatureStrikes: [RelayPoolKey: InvalidSignatureStrikeState] = [:]
+
+    @ObservationIgnored let inboundRouter = InboundFrameRouter()
+    @ObservationIgnored private let activeGeoContextsLock = Mutex<Set<TorURLSession.IsolationContext>>([])
+    @ObservationIgnored private let markSessionContextIdleOnDeinit: (@Sendable (TorURLSession.IsolationContext) -> Void)?
+
+    convenience init() {
+        self.init(dependencies: .live())
+    }
+
+    internal init(dependencies: NostrRelayManagerDependencies) {
+        self.dependencies = dependencies
+        self.markSessionContextIdleOnDeinit = dependencies.markSessionContextIdle
+        hasMutualFavorites = dependencies.hasMutualFavorites()
+        hasLocationPermission = dependencies.hasLocationPermission()
+        hasNostrGroups = dependencies.hasNostrGroups()
+        hasFollowedAuthors = dependencies.hasFollowedAuthors()
+        reloadDefaultRelays()
+        applyDefaultRelayPolicy(force: true)
+        self.encoder.outputFormatting = .sortedKeys
+        dependencies.mutualFavoritesPublisher
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] favorites in
+                guard let self = self else { return }
+                self.hasMutualFavorites = !favorites.isEmpty
+                self.applyDefaultRelayPolicy()
+            }
+            .store(in: &cancellables)
+        dependencies.locationPermissionPublisher
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] state in
+                guard let self = self else { return }
+                let authorized = (state == .authorized)
+                if !authorized {
+                    self.messageQueue.removeAll { $0.requiresLocationAuthorization }
+                    self.inFlightFireAndForgetWrites = self.inFlightFireAndForgetWrites.filter {
+                        !$0.value.requiresLocationAuthorization
+                    }
+                }
+                if authorized == self.hasLocationPermission { return }
+                self.hasLocationPermission = authorized
+                self.applyDefaultRelayPolicy()
+            }
+            .store(in: &cancellables)
+        dependencies.selectedChannelPublisher
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.applyDefaultRelayPolicy()
+            }
+            .store(in: &cancellables)
+        dependencies.hasNostrGroupsPublisher
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] hasGroups in
+                guard let self = self else { return }
+                if hasGroups == self.hasNostrGroups { return }
+                self.hasNostrGroups = hasGroups
+                self.applyDefaultRelayPolicy()
+            }
+            .store(in: &cancellables)
+        dependencies.hasFollowedAuthorsPublisher
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] hasFollowed in
+                guard let self = self else { return }
+                if hasFollowed == self.hasFollowedAuthors { return }
+                self.hasFollowedAuthors = hasFollowed
+                self.applyDefaultRelayPolicy()
+            }
+            .store(in: &cancellables)
+        dependencies.notificationCenter
+            .publisher(for: NostrRelaySettings.didChangeNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                let previous = self.defaultRelaySet
+                self.reloadDefaultRelays()
+                let removed = previous.subtracting(self.defaultRelaySet)
+                let added = self.defaultRelaySet.subtracting(previous)
+                self.dropRelays(removed)
+                self.attachAddedDefaultRelaysToSubscriptions(added)
+                self.applyDefaultRelayPolicy(force: true)
+            }
+            .store(in: &cancellables)
+        // Tear down sockets routed through the restarting Tor instance so relays
+        // neither hold half-open SOCKS tasks across arti_stop() nor accrue
+        // false reconnect-attempt penalties when those sockets close. Handle
+        // synchronously when already on the main thread so `disconnect()` runs
+        // before CFNetwork's async `invalidateAndCancel()` error callbacks.
+        Self.subscribeTorWillRestart(center: dependencies.notificationCenter, manager: self)
+            .store(in: &cancellables)
+        // Recover if Tor later finishes bootstrapping after earlier readiness
+        // wait attempts were exhausted (e.g. network recovered in foreground).
+        dependencies.notificationCenter
+            .publisher(for: .TorDidBecomeReady)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self,
+                      self.shouldUseTor,
+                      self.dependencies.activationAllowed(),
+                      !self.shouldWaitForTorBeforeConnecting else { return }
+                self.torReadyWaitAttempts = 0
+                self.promoteAllPendingEOSECallbacks()
+                let pending = Array(self.pendingTorConnectionKeys)
+                self.pendingTorConnectionKeys.removeAll()
+                self.awaitingTorForConnections = false
+                if !pending.isEmpty {
+                    self.connectToRelayPools(pending, shouldLog: true)
+                }
+                if !self.isConnected {
+                    self.resetForNetworkRecovery()
+                }
+            }
+            .store(in: &cancellables)
+    }
+
+    private nonisolated static func subscribeTorWillRestart(
+        center: NotificationCenter,
+        manager: NostrRelayManager
+    ) -> AnyCancellable {
+        center
+            .publisher(for: .TorWillRestart)
+            .sink { [weak manager] _ in
+                if Thread.isMainThread {
+                    MainActor.assumeIsolated {
+                        manager?.handleTorWillRestart()
+                    }
+                } else {
+                    Task { @MainActor [weak manager] in
+                        manager?.handleTorWillRestart()
+                    }
+                }
+            }
+    }
+
+    deinit {
+        inboundRouter.finishAll()
+        let leftover = activeGeoContextsLock.withLock { contexts -> Set<TorURLSession.IsolationContext> in
+            let snapshot = contexts
+            contexts.removeAll()
+            return snapshot
+        }
+        for context in leftover {
+            markSessionContextIdleOnDeinit?(context)
+        }
+    }
+
+    func storeConnection(_ connection: NostrRelayConnectionProtocol, for poolKey: RelayPoolKey) {
+        let hadExisting = connections.updateValue(connection, forKey: poolKey) != nil
+        if !hadExisting, poolKey.context.isDynamicGeohash {
+            activeGeohashContextCounts[poolKey.context, default: 0] += 1
+        }
+    }
+
+    @discardableResult
+    func removeConnection(for poolKey: RelayPoolKey) -> NostrRelayConnectionProtocol? {
+        guard let removed = connections.removeValue(forKey: poolKey) else { return nil }
+        if poolKey.context.isDynamicGeohash {
+            let remaining = (activeGeohashContextCounts[poolKey.context] ?? 1) - 1
+            if remaining <= 0 {
+                activeGeohashContextCounts.removeValue(forKey: poolKey.context)
+            } else {
+                activeGeohashContextCounts[poolKey.context] = remaining
+            }
+        }
+        return removed
+    }
+
+    func removeAllConnections() {
+        connections.removeAll()
+        activeGeohashContextCounts.removeAll()
+    }
+
+    /// Synchronizes active `.nostrGeo` contexts with `TorURLSession` so live
+    /// WebSocket pools are never evicted by the idle LRU cap while subscribed.
+    func syncActiveGeohashContexts(including extraContext: TorURLSession.IsolationContext? = nil) {
+        var nextActive = Set(activeGeohashContextCounts.keys)
+        if let extraContext, extraContext.isDynamicGeohash {
+            nextActive.insert(extraContext)
+        }
+        let desiredActive = nextActive
+        let (newlyActive, newlyIdle) = activeGeoContextsLock.withLock { current -> (Set<TorURLSession.IsolationContext>, Set<TorURLSession.IsolationContext>) in
+            if current == desiredActive {
+                return ([], [])
+            }
+            let added = desiredActive.subtracting(current)
+            let removed = current.subtracting(desiredActive)
+            current = desiredActive
+            return (added, removed)
+        }
+        for context in newlyActive {
+            dependencies.markSessionContextActive?(context)
+        }
+        for context in newlyIdle {
+            dependencies.markSessionContextIdle?(context)
+        }
+    }
+
+    // MARK: - Stream Isolation Context Resolution
+
+    /// Standing permanent account DM pool sockets stay open while `allowDefaultRelays`
+    /// is active; every other pool (custom non-default URLs, `.nostrGeo`, `.nostrCourier`)
+    /// reclaims idle sockets automatically.
+    func isStandingDefaultPool(_ key: RelayPoolKey) -> Bool {
+        key.context == .nostrDM && defaultRelaySet.contains(key.url)
+    }
+
+    /// Pools that must come back by themselves after the failure cooldown:
+    /// the standing DM pools, and a default-relay `.nostrFeed` pool that a
+    /// registered subscription still targets (the Home Feed follow request).
+    /// An idle feed pool is not reopened.
+    func recoversAfterFailureCooldown(_ key: RelayPoolKey) -> Bool {
+        if isStandingDefaultPool(key) { return true }
+        guard key.context == .nostrFeed, defaultRelaySet.contains(key.url) else { return false }
+        return subscriptionRequestState.values.contains {
+            $0.isolationContext == .nostrFeed && $0.relayURLs.contains(key.url)
+        }
+    }
+
+    func resolveIsolationContext(
+        explicit: TorURLSession.IsolationContext?,
+        forEvent event: NostrEvent
+    ) -> TorURLSession.IsolationContext {
+        if let explicit { return explicit }
+        if event.kind == NostrProtocol.EventKind.courierDrop.rawValue {
+            return .nostrCourier
+        }
+        if let gTag = event.tags.first(where: { $0.count >= 2 && $0[0].lowercased() == "g" && !$0[1].isEmpty }) {
+            return .nostrGeo(gTag[1])
+        }
+        if let rTag = event.tags.first(where: { $0.count >= 2 && $0[0].lowercased() == "r" && !$0[1].isEmpty }) {
+            return .nostrGeo("bridge-\(rTag[1])")
+        }
+        return .nostrDM
+    }
+
+    func resolveIsolationContext(
+        explicit: TorURLSession.IsolationContext?,
+        forFilter filter: NostrFilter,
+        encodedRequestData: Data
+    ) -> TorURLSession.IsolationContext {
+        if let explicit { return explicit }
+        if filter.kinds?.contains(NostrProtocol.EventKind.courierDrop.rawValue) == true {
+            return .nostrCourier
+        }
+        if filter.authors == nil,
+           filter.kinds != [1059],
+           filter.kinds != [NostrProtocol.EventKind.metadata.rawValue],
+           let reqArray = try? JSONSerialization.jsonObject(with: encodedRequestData) as? [Any],
+           reqArray.count >= 3,
+           let filterDict = reqArray[2] as? [String: Any] {
+            if let gValues = filterDict["#g"] as? [String],
+               let firstGeo = gValues.first(where: { !$0.isEmpty }) {
+                return .nostrGeo(firstGeo)
+            }
+            if let rValues = filterDict["#r"] as? [String],
+               let firstCell = rValues.first(where: { !$0.isEmpty }) {
+                return .nostrGeo("bridge-\(firstCell)")
+            }
+        }
+        // Public reads keyed by author (Home Feed follow notes, kind-0 profile
+        // lookups) get their own context, as geo channels, courier drops and
+        // media do. They then use other sockets and Tor circuits than the
+        // account's DM inbox.
+        if let authors = filter.authors, !authors.isEmpty,
+           filter.kinds == [NostrProtocol.EventKind.textNote.rawValue]
+            || filter.kinds == [NostrProtocol.EventKind.metadata.rawValue] {
+            return .nostrFeed
+        }
+        return .nostrDM
+    }
+
+
+    /// Connect to all configured relays
+    func connect() {
+        guard dependencies.activationAllowed() else { return }
+        let keys = relayStates.map { RelayPoolKey(url: $0.url, context: $0.isolationContext) }
+        connectToRelayPools(keys, shouldLog: true)
+    }
+
+    /// Reconnects after an offline → online transition or gate reopening.
+    func resetForNetworkRecovery() {
+        guard dependencies.activationAllowed() else { return }
+        dmTorFailedPoolsInCurrentWave.removeAll()
+        dmTorFailedWaveCount = 0
+        for index in relayStates.indices {
+            let key = RelayPoolKey(url: relayStates[index].url, context: relayStates[index].isolationContext)
+            if isStrikeCooldownActive(key) { continue }
+            relayStates[index].reconnectAttempts = 0
+            relayStates[index].nextReconnectTime = nil
+            relayStates[index].lastError = nil
+        }
+        for state in subscriptionRequestState.values {
+            for url in allowedRelayList(from: Array(state.relayURLs)) {
+                appendRelayIfMissing(RelayPoolKey(url: url, context: state.isolationContext))
+            }
+        }
+        connect()
+    }
+
+    /// Retries only disconnected relay pools that accumulated backoff or DNS failures.
+    func recoverFailedRelays() {
+        recoverFailedRelays(in: nil)
+    }
+
+    /// Retries failed pools in `context` only, or in every context when nil.
+    func recoverFailedRelays(in context: TorURLSession.IsolationContext?) {
+        guard dependencies.activationAllowed() else { return }
+        var recoveredKeys: [RelayPoolKey] = []
+        for index in relayStates.indices {
+            let key = RelayPoolKey(url: relayStates[index].url, context: relayStates[index].isolationContext)
+            if let context, key.context != context {
+                continue
+            }
+            guard !relayStates[index].isConnected,
+                  connections[key] == nil,
+                  !isStrikeCooldownActive(key),
+                  relayStates[index].reconnectAttempts > 0 || relayStates[index].lastError != nil else {
+                continue
+            }
+            relayStates[index].reconnectAttempts = 0
+            relayStates[index].nextReconnectTime = nil
+            relayStates[index].lastError = nil
+            recoveredKeys.append(key)
+        }
+        guard !recoveredKeys.isEmpty else { return }
+        SecureLogger.info(
+            "🌐 Recovering \(recoveredKeys.count) failed Nostr relay pool(s)",
+            category: .nostr
+        )
+        connectToRelayPools(recoveredKeys, shouldLog: true)
+    }
+
+    /// Whether a durable subscription with `id` is currently registered with
+    /// at least one target relay (active or pending).
+    func hasRegisteredSubscription(id: String) -> Bool {
+        guard messageHandlers[id] != nil,
+              let state = subscriptionRequestState[id] else {
+            return false
+        }
+        return !state.relayURLs.isEmpty
+    }
+
+    /// Tear down active Tor-routed sockets when Arti begins restarting so
+    /// relays neither hold SOCKS tasks across `arti_stop()` nor accrue false
+    /// reconnect-attempt penalties when those sockets close. Unconditionally
+    /// defers reconnection until `.TorDidBecomeReady` so sockets are never
+    /// recreated against a dying Arti instance even if `torIsReady()` has not
+    /// cleared yet when `.TorWillRestart` posts synchronously.
+    func handleTorWillRestart() {
+        guard shouldUseTor else { return }
+        disconnect(preservingPendingEOSE: true)
+        for index in relayStates.indices {
+            relayStates[index].reconnectAttempts = 0
+            relayStates[index].nextReconnectTime = nil
+            relayStates[index].lastError = nil
+        }
+        guard dependencies.activationAllowed() else {
+            unblockPendingEOSECallbacks(reason: "tor-restart-inactive")
+            return
+        }
+        rearmPendingEOSECallbacks()
+        guard dependencies.torIsForeground() else {
+            return
+        }
+        let keys = relayStates.map { RelayPoolKey(url: $0.url, context: $0.isolationContext) }
+        let targets = deduplicatedAllowedPoolKeys(from: keys)
+        if !targets.isEmpty {
+            pendingTorConnectionKeys.formUnion(targets)
+        }
+    }
+
+    /// Disconnect from all relays across all isolation pools.
+    func disconnect() {
+        disconnect(preservingPendingEOSE: false)
+    }
+
+    /// Disconnect from all relays across all isolation pools, optionally
+    /// keeping Tor-parked EOSE callbacks intact when the caller will re-arm
+    /// or unblock them explicitly (such as a Tor restart).
+    func disconnect(preservingPendingEOSE: Bool) {
+        connectionGeneration &+= 1
+        idleTeardownTokens.removeAll()
+        cancelAllConnectTimeoutTasks()
+        cancelAllKeepaliveTasks()
+        let activeContexts = Set(connections.keys.map(\.context)).union(relayStates.map(\.isolationContext))
+        for (_, task) in connections {
+            task.cancel(with: .goingAway, reason: nil)
+        }
+        removeAllConnections()
+        teardownAllRelayInboundPipelines()
+        markRelaySocketsClosed(resetState: false)
+        subscriptions.removeAll()
+        pendingSubscriptions.removeAll()
+        let trackers = eoseTrackers
+        eoseTrackers.removeAll()
+        for (_, tracker) in trackers {
+            tracker.callback()
+        }
+        let confirmed = confirmedSends.values.compactMap(\.completion)
+        confirmedSends.removeAll()
+        confirmed.forEach { $0(false) }
+        inFlightFireAndForgetWrites.removeAll()
+        invalidSignatureStrikes.removeAll()
+        pendingTorConnectionKeys.removeAll()
+        awaitingTorForConnections = false
+        torReadyWaitAttempts = 0
+        dmTorFailedPoolsInCurrentWave.removeAll()
+        dmTorFailedWaveCount = 0
+        syncActiveGeohashContexts()
+        for context in activeContexts where context.isDynamicGeohash {
+            dependencies.evictSessionForContext?(context)
+        }
+        updateConnectionStatus()
+        if !preservingPendingEOSE {
+            unblockPendingEOSECallbacks(reason: "disconnect")
+        }
+    }
+
+    /// Disconnects and evicts all sockets, subscriptions, and queued sends
+    /// scoped to a specific isolation context (for example, when switching away
+    /// from an un-sampled `.nostrGeo` location channel).
+    func disconnectIsolationContext(
+        _ context: TorURLSession.IsolationContext,
+        pruneSubscriptionIntent: Bool = true
+    ) {
+        let matchingKeys = Set(relayIndexByKey.keys.filter { $0.context == context })
+            .union(connections.keys.filter { $0.context == context })
+            .union(pendingTorConnectionKeys.filter { $0.context == context })
+        var unblockedCallbacks: [() -> Void] = []
+        if pruneSubscriptionIntent {
+            let subIDs = subscriptionRequestState.compactMap { id, state in
+                state.isolationContext == context ? id : nil
+            }
+            for id in subIDs {
+                messageHandlers.removeValue(forKey: id)
+                inboundRouter.removeRecentInboundEvents(forSubscriptionID: id)
+                subscribeCoalesce.removeValue(forKey: id)
+                subscriptionRequestState.removeValue(forKey: id)
+                if let parked = pendingEOSECallbacks.removeValue(forKey: id) {
+                    unblockedCallbacks.append(parked.callback)
+                }
+                if let tracker = eoseTrackers.removeValue(forKey: id) {
+                    unblockedCallbacks.append(tracker.callback)
+                }
+            }
+        }
+        if !matchingKeys.isEmpty {
+            dropRelayPools(matchingKeys, pruneSubscriptionIntent: pruneSubscriptionIntent)
+        }
+        dependencies.evictSessionForContext?(context)
+        for callback in unblockedCallbacks {
+            callback()
+        }
+    }
+
+    /// Panic wipe reset: close sockets and drop every user/session-specific
+    /// relay intent without invoking old callbacks.
+    func resetForPanicWipe() {
+        connectionGeneration &+= 1
+        idleTeardownTokens.removeAll()
+        cancelAllConnectTimeoutTasks()
+        cancelAllKeepaliveTasks()
+        let allContexts = Set(connections.keys.map(\.context)).union(relayStates.map(\.isolationContext))
+        for (_, task) in connections {
+            task.cancel(with: .goingAway, reason: nil)
+        }
+        removeAllConnections()
+        teardownAllRelayInboundPipelines(cancelTasks: true)
+
+        // Panic wipe always erases custom operator relays (`NostrRelaySettings.reset()`),
+        // even when `NetworkActivationService.stopForPanic()` runs before settings wipe
+        // or before `DispatchQueue.main` Combine notifications drain before `start()`.
+        var seenBuiltIns = Set<String>()
+        defaultRelays = Self.builtInRelays
+            .compactMap { NostrRelayURL.normalized($0) }
+            .filter { seenBuiltIns.insert($0).inserted }
+        defaultRelaySet = Set(defaultRelays)
+        hasMutualFavorites = dependencies.hasMutualFavorites()
+        hasLocationPermission = dependencies.hasLocationPermission()
+        hasNostrGroups = dependencies.hasNostrGroups()
+        hasFollowedAuthors = dependencies.hasFollowedAuthors()
+        let wasAllowDefaultRelays = allowDefaultRelays
+        allowDefaultRelays = hasMutualFavorites
+            || hasLocationPermission
+            || dependencies.isInLocationChannel()
+            || hasNostrGroups
+            || hasFollowedAuthors
+
+        let keysToRemove = Set(relayIndexByKey.keys.filter { !allowDefaultRelays || !isStandingDefaultPool($0) })
+        removeRelayPools(in: keysToRemove)
+        if allowDefaultRelays {
+            for url in defaultRelays {
+                appendRelayIfMissing(RelayPoolKey(url: url, context: .nostrDM))
+            }
+        }
+        markRelaySocketsClosed(resetState: true)
+        subscriptions.removeAll()
+        pendingSubscriptions.removeAll()
+        messageHandlers.removeAll()
+        subscriptionRequestState.removeAll()
+        subscribeCoalesce.removeAll()
+        eoseTrackers.removeAll()
+        pendingEOSECallbacks.removeAll()
+        pendingTorConnectionKeys.removeAll()
+        awaitingTorForConnections = false
+        torReadyWaitAttempts = 0
+        dmTorFailedPoolsInCurrentWave.removeAll()
+        dmTorFailedWaveCount = 0
+        lastStalledTorRestartAt = nil
+        consecutiveStalledTorRestarts = 0
+        lastSendTriggeredRecoveryAt = nil
+        inboundRouter.resetInboundTracking(clearReceivedCounts: true)
+        inboundEventLogCount = 0
+        geohashByDerivedPubkeyHex.removeAll()
+        derivedPubkeyInsertionOrder.removeAll()
+        Self.clearPendingGiftWraps()
+        confirmedSends.removeAll()
+        inFlightFireAndForgetWrites.removeAll()
+        invalidSignatureStrikes.removeAll()
+
+        messageQueue.removeAll()
+        pendingSendDropCount = 0
+
+        syncActiveGeohashContexts()
+        for context in allContexts where context != .nostrDM {
+            dependencies.evictSessionForContext?(context)
+        }
+
+        updateConnectionStatus()
+        if allowDefaultRelays != wasAllowDefaultRelays {
+            defaultRelayPolicySubject.send(allowDefaultRelays)
+        }
+    }
+
+    func markRelaySocketsClosed(resetState: Bool) {
+        let now = dependencies.now()
+        for index in relayStates.indices {
+            relayStates[index].isConnected = false
+            relayStates[index].nextReconnectTime = nil
+            if resetState {
+                relayStates[index].lastError = nil
+                relayStates[index].lastDisconnectedAt = nil
+                relayStates[index].messagesSent = 0
+                relayStates[index].messagesReceived = 0
+                relayStates[index].reconnectAttempts = 0
+            } else {
+                relayStates[index].lastDisconnectedAt = now
+            }
+        }
+    }
+
+    /// Ensure connections exist to the given relay URLs in the requested isolation pool (idempotent).
+    func ensureConnections(
+        to relayUrls: [String],
+        isolationContext: TorURLSession.IsolationContext? = nil
+    ) {
+        guard dependencies.activationAllowed() else { return }
+        let context = isolationContext ?? .nostrDM
+        let targets = allowedRelayList(from: relayUrls)
+        guard !targets.isEmpty else { return }
+        let poolKeys = targets.map { RelayPoolKey(url: $0, context: context) }
+        for key in poolKeys {
+            idleTeardownTokens.removeValue(forKey: key)
+            appendRelayIfMissing(key)
+        }
+        connectToRelayPools(poolKeys)
+    }
+
+}
