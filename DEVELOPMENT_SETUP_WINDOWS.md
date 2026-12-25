@@ -47,7 +47,7 @@ If running `swift --version` opens a dialog saying `SwiftDriver.dll is either no
 Choose one of these three clean options depending on whether you want to modify your PC's security posture:
 1. **Recommended if you want to keep Windows 11 Smart App Control enabled (safest):**
    - Run the cross-platform build & tests inside **GitHub Actions CI** ([`.github/workflows/windows.yml`](.github/workflows/windows.yml) / [`.github/workflows/macos.yml`](.github/workflows/macos.yml)), **OR**
-   - Install **WSL 2 Ubuntu** (`wsl --install -d Ubuntu` in Administrator PowerShell) and run `swift build --product DConnCore && swift test --filter DConnIdentityTests` natively under Linux Swift 6 without weakening Windows host Smart App Control. *(Make sure `Package.swift`'s `[.windows, .linux]` `swift-crypto` condition already covers Linux cleanly!)*
+   - Install **WSL 2 Ubuntu** (`wsl --install -d Ubuntu` in Administrator PowerShell), install Swift's Linux runtime/C packages (`sudo apt-get update && sudo apt-get install -y binutils libc6-dev g++ libcurl4-openssl-dev libncurses6 libpython3-dev libxml2-dev pkg-config zlib1g-dev tzdata`), install Swift 6 inside Ubuntu, and run `.\scripts\run-windows-core.ps1` cleanly without weakening Windows host Smart App Control. *(Note: Ubuntu `26.04` requires `libncurses6` explicitly for `swift`.)*
 2. **Or run Swift natively on Windows 11 (irreversible Windows setting warning):**
    - Open **Windows Security → App & browser control → Smart App Control settings**.
    - Setting Smart App Control to **Off** allows unsigned toolchain DLLs (`SwiftDriver.dll`) to load, **but Microsoft warns Smart App Control cannot be turned back on without resetting/reinstalling Windows**.
