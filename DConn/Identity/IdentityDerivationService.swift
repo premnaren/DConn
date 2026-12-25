@@ -264,10 +264,15 @@ public enum IdentityDerivationService {
         }
     }
 
+    /// Computes raw 32-byte SHA-256 digest over arbitrary data using the active platform crypto backend.
+    public static func sha256Digest(_ data: Data) -> Data {
+        Data(SHA256.hash(data: data))
+    }
+
     /// Computes `SHA-256(noiseStaticPublicKey)` after validating the key.
     public static func deriveFingerprint(noiseStaticPublicKey: Data) throws -> IdentityFingerprint {
         let validated = try validateX25519PublicKey(noiseStaticPublicKey)
-        let digest = Data(SHA256.hash(data: validated.rawRepresentation))
+        let digest = sha256Digest(validated.rawRepresentation)
         return IdentityFingerprint(rawData: digest)!
     }
 
