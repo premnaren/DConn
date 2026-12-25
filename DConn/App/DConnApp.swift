@@ -36,7 +36,7 @@ struct DConnApp: App {
 enum DConnHeadlessEntry {
     /// Ephemeral non-Apple vault compiled strictly inside `#else` (excluded on iOS/macOS)
     /// so Windows/Linux users can interactively simulate offline nodes without Keychain.
-    private final class EphemeralSimulationVault: IdentitySecretStoring, Sendable {
+    final class EphemeralSimulationVault: IdentitySecretStoring, Sendable {
         private let state = Mutex<[String: Data]>([:])
 
         func readSecret(forKey key: String) -> SecretStoreReadResult {
@@ -326,6 +326,10 @@ enum DConnHeadlessEntry {
 
     static func main() {
         let args = Set(CommandLine.arguments.dropFirst())
+        if args.contains("--engine") {
+            DConnEngineRunner.run()
+            return
+        }
         if args.contains("--demo") {
             runOneShotGuidedTour()
             return

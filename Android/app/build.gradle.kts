@@ -67,6 +67,9 @@ dependencies {
   androidTestImplementation(libs.androidx.compose.ui.test.junit4)
   debugImplementation(libs.androidx.compose.ui.test.manifest)
 
+  // Crypto (X25519 + ChaCha20-Poly1305 for API 26+)
+  implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
+
   // Local tests: jUnit, coroutines, Android runner
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)

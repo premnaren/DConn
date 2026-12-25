@@ -1,5 +1,6 @@
 package org.dconn.mesh.ui
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -18,6 +19,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -44,8 +46,8 @@ fun DConnAppScreen(
 ) {
     val state by meshManager.uiState.collectAsState()
     var selectedTab by remember { mutableIntStateOf(0) }
+    var aliasDraft by remember { mutableStateOf(state.deviceAlias) }
     var publicDraft by remember { mutableStateOf("") }
-    var recipientDraft by remember { mutableStateOf("") }
     var privateDraft by remember { mutableStateOf("") }
 
     Scaffold(
@@ -53,9 +55,9 @@ fun DConnAppScreen(
             TopAppBar(
                 title = {
                     Column {
-                        Text("DConn Mesh", fontWeight = FontWeight.Bold)
+                        Text("DConn — ${state.deviceAlias}", fontWeight = FontWeight.Bold)
                         Text(
-                            "wireID: ${state.wireIdHex} • Epoch ${state.epoch}",
+                            "wireID: ${state.wireIdHex} • Epoch ${state.epoch} • ${state.peers.size} peers",
                             style = MaterialTheme.typography.labelSmall,
                             fontFamily = FontFamily.Monospace
                         )
@@ -65,7 +67,7 @@ fun DConnAppScreen(
         },
         bottomBar = {
             NavigationBar {
-                listOf("Public", "Private", "Identity", "Observer").forEachIndexed { index, label ->
+                listOf("Public", "Private", "Peers", "Observer").forEachIndexed { index, label ->
                     NavigationBarItem(
                         selected = selectedTab == index,
                         onClick = { selectedTab = index },
@@ -82,31 +84,32 @@ fun DConnAppScreen(
                 .padding(padding)
                 .padding(12.dp)
         ) {
-            // Radio Status Bar
+            // Transport Controls (BLE + Wi-Fi LAN Bridge)
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(state.bleStatus, style = MaterialTheme.typography.bodySmall)
-                        Text(
-                            "Peers: ${state.connectedPeers.size} connected / ${state.discoveredPeers.size} seen",
-                            style = MaterialTheme.typography.labelSmall
-                        )
-                    }
-                    Button(
-                        onClick = {
-                            if (state.radioRunning) meshManager.stopBle()
-                            else onRequestBlePermissionsAndStart()
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(state.statusText, style = MaterialTheme.typography.bodySmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                if (state.bleRunning) meshManager.stopBle()
+                                else onRequestBlePermissionsAndStart()
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(if (state.bleRunning) "Stop BLE" else "Start BLE")
                         }
-                    ) {
-                        Text(if (state.radioRunning) "Stop BLE" else "Start BLE")
+                        OutlinedButton(
+                            onClick = {
+                                if (state.lanRunning) meshManager.stopLanBridge()
+                                else meshManager.startLanBridge()
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(if (state.lanRunning) "Stop Wi-Fi LAN" else "Start Wi-Fi LAN")
+                        }
                     }
                 }
             }
@@ -146,23 +149,27 @@ fun DConnAppScreen(
                 }
 
                 1 -> {
-                    // Mode B: Private P2P
-                    OutlinedTextField(
-                        value = recipientDraft,
-                        onValueChange = { recipientDraft = it },
-                        label = { Text("Recipient 16-hex wireID (optional)") },
-                        modifier = Modifier.fillMaxWidth()
+                    // Mode B: Private P2P Encrypted
+                    val selectedPeer = state.peers.firstOrNull { it.wireIdHex == state.selectedPeerWireId }
+                    Text(
+                        if (selectedPeer != null) {
+                            "Recipient: ${selectedPeer.wireIdHex} (${if (selectedPeer.hasSharedKey) "E2E X25519 Paired" else "Tap Pair in Peers tab"})"
+                        } else {
+                            "No peer selected — discover & tap a peer in the Peers tab"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
                             value = privateDraft,
                             onValueChange = { privateDraft = it },
-                            label = { Text("Mode B Private P2P Message") },
+                            label = { Text("Mode B Encrypted DM (ChaCha20-Poly1305)") },
                             modifier = Modifier.weight(1f)
                         )
                         Button(onClick = {
-                            meshManager.sendPrivateMessage(recipientDraft, privateDraft)
+                            meshManager.sendPrivateMessage(state.selectedPeerWireId, privateDraft)
                             privateDraft = ""
                         }) { Text("Send") }
                     }
@@ -172,7 +179,7 @@ fun DConnAppScreen(
                             Card(modifier = Modifier.fillMaxWidth()) {
                                 Column(modifier = Modifier.padding(10.dp)) {
                                     Text(
-                                        "${if (msg.isLocal) "Encrypted TX" else "RX"} • ${msg.senderWireId}",
+                                        "${if (msg.isLocal) "Encrypted TX ->" else "Decrypted RX <-"} ${msg.senderWireId}",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontFamily = FontFamily.Monospace
                                     )
@@ -184,22 +191,59 @@ fun DConnAppScreen(
                 }
 
                 2 -> {
-                    // Dynamic Identity & Epoch Inspector
+                    // Identity + Interactive Peer Picker
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = aliasDraft,
+                            onValueChange = { aliasDraft = it },
+                            label = { Text("Device Display Name") },
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(onClick = { meshManager.setDeviceAlias(aliasDraft) }) { Text("Save") }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
                     Card(modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("Epoch: ${state.epoch}", fontWeight = FontWeight.Bold)
-                            Text("ID(i,e): ${state.appIdentityHex}", fontFamily = FontFamily.Monospace)
-                            Text("wireID(i,e): ${state.wireIdHex}", fontFamily = FontFamily.Monospace)
-                            Spacer(modifier = Modifier.height(6.dp))
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Epoch: ${state.epoch} | wireID: ${state.wireIdHex}", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                            Text("ID(i,e): ${state.appIdentityHex}", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(onClick = { meshManager.rotateEpochPlusOneHour() }) {
-                                    Text("Rotate Epoch (+1h)")
-                                }
+                                Button(onClick = { meshManager.rotateEpochPlusOneHour() }) { Text("Rotate (+1h)") }
                                 Button(
                                     onClick = { meshManager.panicWipe() },
                                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626))
+                                ) { Text("Panic Wipe") }
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text("Discovered Mesh Peers (${state.peers.size})", fontWeight = FontWeight.Bold)
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(state.peers) { peer ->
+                            val isSelected = peer.wireIdHex == state.selectedPeerWireId
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { meshManager.selectPeer(peer.wireIdHex) },
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant
+                                )
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Text("Panic Wipe")
+                                    Column {
+                                        Text(peer.wireIdHex, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                                        Text("${peer.transport} • ${if (peer.hasSharedKey) "E2E Paired" else "Unpaired"}", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    Button(onClick = {
+                                        meshManager.selectPeer(peer.wireIdHex)
+                                        meshManager.initiateKeyExchange(peer.wireIdHex)
+                                    }) {
+                                        Text(if (peer.hasSharedKey) "Re-Pair" else "Pair")
+                                    }
                                 }
                             }
                         }
@@ -207,7 +251,6 @@ fun DConnAppScreen(
                 }
 
                 3 -> {
-                    // Passive Observer Frame Inspector
                     Text("Captured Over-The-Air Frames (${state.observedFrames.size})", fontWeight = FontWeight.Bold)
                     Spacer(modifier = Modifier.height(6.dp))
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {

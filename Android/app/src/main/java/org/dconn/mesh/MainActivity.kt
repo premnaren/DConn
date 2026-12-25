@@ -52,6 +52,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         meshManager.stopBle()
+        meshManager.stopLanBridge()
         super.onDestroy()
     }
 }
