@@ -85,6 +85,30 @@ public final class PeerAuthenticationManager: Sendable {
         state.withLock { $0.epochConfiguration = configuration }
     }
 
+    /// Registers or updates a trusted peer credential using `DynamicIdentityManager`
+    /// without extracting raw local private key bytes.
+    @discardableResult
+    public func registerTrustedPeer(
+        peerNoiseStaticPublicKey: Data,
+        peerSigningPublicKey: Data?,
+        identityManager: DynamicIdentityManager,
+        isMutualTrust: Bool,
+        trustTier: PeerTrustTier = .sessionAuthenticated
+    ) throws -> TrustedPeerCredential {
+        let localPub = identityManager.longTermPublicIdentity.noiseStaticPublicKey
+        let recognitionKey = try identityManager.derivePairwiseRecognitionKey(
+            forPeerNoiseStaticPublicKey: peerNoiseStaticPublicKey
+        )
+        return try storeTrustedPeer(
+            peerNoiseStaticPublicKey: peerNoiseStaticPublicKey,
+            peerSigningPublicKey: peerSigningPublicKey,
+            localNoiseStaticPublicKey: localPub,
+            recognitionKey: recognitionKey,
+            isMutualTrust: isMutualTrust,
+            trustTier: trustTier
+        )
+    }
+
     /// Registers or updates a trusted peer credential using the local Noise static private key
     /// to derive `K_AB = HKDF-SHA256(X25519(localPriv, peerPub))`.
     @discardableResult
@@ -101,11 +125,33 @@ public final class PeerAuthenticationManager: Sendable {
         } catch {
             throw IdentityDerivationError.invalidPrivateKey
         }
+        let recognitionKey = try IdentityDerivationService.derivePairwiseRecognitionKey(
+            localNoiseStaticPrivateKey: localNoiseStaticPrivateKey,
+            remoteNoiseStaticPublicKey: peerNoiseStaticPublicKey
+        )
+        return try storeTrustedPeer(
+            peerNoiseStaticPublicKey: peerNoiseStaticPublicKey,
+            peerSigningPublicKey: peerSigningPublicKey,
+            localNoiseStaticPublicKey: localPriv.publicKey.rawRepresentation,
+            recognitionKey: recognitionKey,
+            isMutualTrust: isMutualTrust,
+            trustTier: trustTier
+        )
+    }
+
+    private func storeTrustedPeer(
+        peerNoiseStaticPublicKey: Data,
+        peerSigningPublicKey: Data?,
+        localNoiseStaticPublicKey: Data,
+        recognitionKey: Data,
+        isMutualTrust: Bool,
+        trustTier: PeerTrustTier
+    ) throws -> TrustedPeerCredential {
         let fingerprint = try IdentityDerivationService.deriveFingerprint(
             noiseStaticPublicKey: peerNoiseStaticPublicKey
         )
         if IdentityDerivationService.constantTimeEquals(
-            localPriv.publicKey.rawRepresentation,
+            localNoiseStaticPublicKey,
             Data(peerNoiseStaticPublicKey)
         ) {
             throw PeerAuthenticationError.cannotRegisterSelf
@@ -113,10 +159,6 @@ public final class PeerAuthenticationManager: Sendable {
         if let peerSigningPublicKey {
             _ = try IdentityDerivationService.validateEd25519PublicKey(peerSigningPublicKey)
         }
-        let recognitionKey = try IdentityDerivationService.derivePairwiseRecognitionKey(
-            localNoiseStaticPrivateKey: localNoiseStaticPrivateKey,
-            remoteNoiseStaticPublicKey: peerNoiseStaticPublicKey
-        )
 
         return state.withLock { state in
             let existing = state.credentialsByFingerprint[fingerprint]
@@ -139,6 +181,14 @@ public final class PeerAuthenticationManager: Sendable {
 
     public func credential(forFingerprint fingerprint: IdentityFingerprint) -> TrustedPeerCredential? {
         state.withLock { $0.credentialsByFingerprint[fingerprint] }
+    }
+
+    public func allPeers() -> [TrustedPeerCredential] {
+        state.withLock {
+            $0.credentialsByFingerprint.values.sorted {
+                $0.fingerprint.hexString < $1.fingerprint.hexString
+            }
+        }
     }
 
     public func removePeer(fingerprint: IdentityFingerprint) {

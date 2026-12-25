@@ -460,6 +460,31 @@ public final class DynamicIdentityManager: Sendable {
         )
     }
 
+    /// Performs static Curve25519 Diffie-Hellman key agreement using the protected static
+    /// private key without exposing private key bytes outside `DynamicIdentityManager`.
+    public func performNoiseStaticKeyAgreement(withRemotePublicKey remotePublicKey: Data) throws -> Data {
+        let remotePub = try IdentityDerivationService.validateX25519PublicKey(remotePublicKey)
+        var localPrivData: Data = try state.withLock { state in
+            guard !state.isWiped else { throw DynamicIdentityError.identityWiped }
+            return Data(state.noiseStaticPrivateKey)
+        }
+        defer { IdentityDerivationService.zeroBytes(&localPrivData) }
+
+        let localPriv: Curve25519.KeyAgreement.PrivateKey
+        do {
+            localPriv = try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: localPrivData)
+        } catch {
+            throw DynamicIdentityError.corruptedPersistedSecret
+        }
+
+        let sharedSecret = try localPriv.sharedSecretFromKeyAgreement(with: remotePub)
+        let sharedData = sharedSecret.withUnsafeBytes { Data($0) }
+        guard !IdentityDerivationService.constantTimeIsZero(sharedData) else {
+            throw IdentityDerivationError.invalidPublicKey
+        }
+        return sharedData
+    }
+
     /// Computes a symmetric 32-byte pairwise recognition key `K_AB` with a peer's X25519 public key.
     public func derivePairwiseRecognitionKey(forPeerNoiseStaticPublicKey peerPublicKey: Data) throws -> Data {
         var localPriv: Data = try state.withLock { state in

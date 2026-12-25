@@ -68,7 +68,10 @@ let package = Package(
         // Layer 4: Cryptographic Session & Key Management boundaries
         .target(
             name: "DConnSecurity",
-            dependencies: ["DConnIdentity"],
+            dependencies: [
+                "DConnIdentity",
+                .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.windows, .linux]))
+            ],
             path: "DConn/Security"
         ),
         // Layer 3: Privacy Policies & Metadata Protection boundaries
@@ -137,11 +140,18 @@ let package = Package(
                 "Supporting"
             ]
         ),
-        // Isolated Unit Tests for Dynamic Identity Layer (includes test-only InMemoryIdentitySecretStore)
+        // Shared Test-Only Helpers (never linked by production products or DConnApp)
+        .target(
+            name: "DConnTestSupport",
+            dependencies: ["DConnIdentity"],
+            path: "Tests/DConnTestSupport"
+        ),
+        // Isolated Unit Tests for Dynamic Identity Layer
         .testTarget(
             name: "DConnIdentityTests",
             dependencies: [
                 "DConnIdentity",
+                "DConnTestSupport",
                 .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.windows, .linux]))
             ],
             path: "Tests/DConnIdentityTests"
@@ -171,6 +181,7 @@ let package = Package(
             dependencies: [
                 "DConnSecurity",
                 "DConnIdentity",
+                "DConnTestSupport",
                 .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.windows, .linux]))
             ],
             path: "Tests/DConnSecurityTests"
@@ -182,7 +193,8 @@ let package = Package(
                 "DConnNetworking",
                 "DConnPrivacy",
                 "DConnSecurity",
-                "DConnIdentity"
+                "DConnIdentity",
+                "DConnTestSupport"
             ],
             path: "Tests/DConnMessagingTests"
         )
