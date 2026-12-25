@@ -7,6 +7,7 @@ import Foundation
 import Synchronization
 import Testing
 @testable import DConnIdentity
+import DConnTestSupport
 
 @Suite("DynamicIdentityManager tests")
 struct DynamicIdentityManagerTests {

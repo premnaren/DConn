@@ -6,6 +6,7 @@ import Crypto
 import Foundation
 import Testing
 @testable import DConnIdentity
+import DConnTestSupport
 
 @Suite("IdentityTransitionManager tests")
 struct IdentityTransitionManagerTests {
