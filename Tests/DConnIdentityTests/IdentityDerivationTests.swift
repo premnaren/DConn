@@ -266,10 +266,8 @@ struct IdentityDerivationTests {
                 remoteNoiseStaticPublicKey: Data(repeating: 0x0A, count: 32)
             )
         }
-        let wire = try IdentityDerivationService.deriveNetworkPresenceID(
-            from: try IdentityDerivationService.deriveApplicationPseudonym(deviceSecret: secretA, epoch: 1)
-        )
         let id = try IdentityDerivationService.deriveApplicationPseudonym(deviceSecret: secretA, epoch: 1)
+        let wire = IdentityDerivationService.deriveNetworkPresenceID(from: id)
 
         #expect(throws: IdentityDerivationError.invalidRecognitionKeyLength(expected: 32, actual: 31)) {
             _ = try IdentityDerivationService.deriveRecognitionTag(

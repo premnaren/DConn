@@ -279,6 +279,7 @@ struct PeerAuthenticationManagerTests {
     @Test("concurrent peer registration, tag matching, and promotions remain race-free")
     func concurrentMatchingAndSessionPromotion() async throws {
         let localPriv = Curve25519.KeyAgreement.PrivateKey()
+        let localPub = localPriv.publicKey.rawRepresentation
         let config = try EpochConfiguration(rotationIntervalSeconds: 1000, graceWindowSeconds: 30)
         let localAuth = PeerAuthenticationManager(epochConfiguration: config)
 
@@ -286,7 +287,7 @@ struct PeerAuthenticationManagerTests {
             let priv = Curve25519.KeyAgreement.PrivateKey()
             let pAuth = PeerAuthenticationManager(epochConfiguration: config)
             _ = try pAuth.registerTrustedPeer(
-                peerNoiseStaticPublicKey: localPriv.publicKey.rawRepresentation,
+                peerNoiseStaticPublicKey: localPub,
                 peerSigningPublicKey: nil,
                 localNoiseStaticPrivateKey: priv.rawRepresentation,
                 isMutualTrust: true
@@ -314,7 +315,7 @@ struct PeerAuthenticationManagerTests {
                     let match = try #require(localAuth.matchRestrictedTagBlock(
                         block,
                         announcedWirePresenceID: wire,
-                        localNoiseStaticPublicKey: localPriv.publicKey.rawRepresentation,
+                        localNoiseStaticPublicKey: localPub,
                         at: evalDate
                     ))
                     #expect(match.fingerprint == item.cred.fingerprint)

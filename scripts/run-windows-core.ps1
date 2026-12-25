@@ -4,23 +4,48 @@
     using either native Windows Swift (when Smart App Control & Windows SDK allow) or WSL 2 Ubuntu.
 #>
 
-$ErrorActionPreference = "Stop"
+$ErrorActionPreference = "Continue"
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $RepoRoot
 
 Write-Host "=== DConn Cross-Platform Core Runner ===" -ForegroundColor Cyan
 
-# Option 1: Check if WSL 2 has an Ubuntu/Linux distro with swift installed (preserves Windows Smart App Control)
-$wslCheck = wsl -l -q 2>$null | Where-Object { $_ -and $_.Trim() -ne "" }
-if ($wslCheck) {
-    $wslEnvPrefix = '[ -f ~/.local/share/swiftly/env.sh ] && . ~/.local/share/swiftly/env.sh; [ -d ~/.local/share/swift-toolchains/6.4.4/usr/bin ] && export PATH="$HOME/.local/share/swift-toolchains/6.4.4/usr/bin:$PATH"'
-    $hasWslSwift = wsl -d Ubuntu -- bash -lc "$wslEnvPrefix; command -v swift >/dev/null 2>&1 && echo YES || echo NO" 2>$null
-    if ($hasWslSwift -eq "YES") {
+# Option 1: Check if WSL 2 has Ubuntu with Swift installed (preserves Windows Smart App Control)
+$wslDistros = @(wsl -l -q 2>$null | ForEach-Object { ($_ -replace "`0", "").Trim() } | Where-Object { $_ -ne "" })
+if ($wslDistros -contains "Ubuntu") {
+    $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+    $wslSwiftProbe = @'
+[ -f "$HOME/.local/share/swiftly/env.sh" ] && . "$HOME/.local/share/swiftly/env.sh"
+for d in "$HOME"/.local/share/swift-toolchains/*/usr/bin; do
+    [ -d "$d" ] && export PATH="$d:$PATH"
+done
+command -v swift >/dev/null 2>&1 && echo YES || echo NO
+'@ -replace "`r`n", "`n"
+    $probeB64 = [Convert]::ToBase64String($utf8NoBom.GetBytes($wslSwiftProbe))
+    $hasWslSwift = (wsl -d Ubuntu -- bash -c "echo $probeB64 | base64 -d | bash" 2>$null | Select-Object -Last 1)
+    if ($hasWslSwift -and $hasWslSwift.Trim() -eq "YES") {
         $drive = $RepoRoot.Substring(0, 1).ToLower()
         $sub = $RepoRoot.Substring(2).Replace("\", "/")
         $wslPath = "/mnt/$drive$sub"
-        Write-Host "Detected Swift inside WSL 2. Running DConnCore inside WSL ($wslPath)..." -ForegroundColor Green
-        wsl -d Ubuntu -- bash -lc "$wslEnvPrefix; cd '$wslPath' && swift --version && swift build --product DConnCore && swift test --filter DConnIdentityTests && swift run DConnApp"
+        Write-Host "Detected Swift inside WSL 2 (Ubuntu). Running DConnCore inside WSL ($wslPath)..." -ForegroundColor Green
+        $wslRunScript = @"
+set -e
+[ -f "`$HOME/.local/share/swiftly/env.sh" ] && . "`$HOME/.local/share/swiftly/env.sh"
+for d in "`$HOME"/.local/share/swift-toolchains/*/usr/bin; do
+    [ -d "`$d" ] && export PATH="`$d:`$PATH"
+done
+cd '$wslPath'
+SCRATCH="`$HOME/.cache/dconn-wsl-build"
+swift --version
+swift build --scratch-path "`$SCRATCH" --product DConnCore
+swift build --scratch-path "`$SCRATCH"
+swift test --scratch-path "`$SCRATCH" --filter DConnIdentityTests
+swift run --scratch-path "`$SCRATCH" DConnApp
+"@ -replace "`r`n", "`n"
+        $runB64 = [Convert]::ToBase64String($utf8NoBom.GetBytes($wslRunScript))
+        wsl -d Ubuntu -- bash -c "echo $runB64 | base64 -d | bash"
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         python scripts/verify_vectors.py
         exit $LASTEXITCODE

@@ -91,9 +91,12 @@ struct IdentityTransitionManagerTests {
             )
         }
 
-        // Advance to epoch 11, then replay epoch 10 proof bound to a fresh session context.
-        let t11 = Date(timeIntervalSince1970: 11_100)
+        // Capture an epoch 10 proof bound to context2 before advancing to epoch 11,
+        // then advance to epoch 11 and ensure the delayed epoch 10 proof fails as stale.
         let context2 = Data(repeating: 0x44, count: 32)
+        let staleEpoch10ProofForContext2 = try alice.signTransitionProof(bindingContext: context2, at: t10)
+
+        let t11 = Date(timeIntervalSince1970: 11_100)
         let proof11 = try alice.signTransitionProof(bindingContext: context2, at: t11)
         _ = try verifier.verifyAndApplyTransitionProof(
             proof11,
@@ -102,10 +105,9 @@ struct IdentityTransitionManagerTests {
             at: t11
         )
 
-        let replayedOldEpoch = try alice.signTransitionProof(bindingContext: context2, at: t10)
         #expect(throws: IdentityTransitionError.replayedOrStaleEpoch(received: 10, lastAccepted: 11)) {
             _ = try verifier.verifyAndApplyTransitionProof(
-                replayedOldEpoch,
+                staleEpoch10ProofForContext2,
                 expectedSessionNoisePublicKey: alice.longTermPublicIdentity.noiseStaticPublicKey,
                 expectedBindingContext: context2,
                 at: t11
