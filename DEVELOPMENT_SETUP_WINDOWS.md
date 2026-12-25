@@ -41,6 +41,18 @@ swift --version
 python --version
 ```
 
+### Troubleshooting: `swift.exe - Bad Image` / `SwiftDriver.dll` Error `0xc0e90002`
+If running `swift --version` opens a dialog saying `SwiftDriver.dll is either not designed to run on Windows or it contains an error. Error status 0xc0e90002`, the DLL is **not corrupted** — **Windows 11 Smart App Control (SAC)** (`VerifiedAndReputablePolicyState = 1`, Windows Code Integrity Event IDs `3118`/`3077`/`3033`) is blocking unsigned binaries from the official `Swift 6.4.4` Windows toolchain.
+
+Choose one of these three clean options depending on whether you want to modify your PC's security posture:
+1. **Recommended if you want to keep Windows 11 Smart App Control enabled (safest):**
+   - Run the cross-platform build & tests inside **GitHub Actions CI** ([`.github/workflows/windows.yml`](.github/workflows/windows.yml) / [`.github/workflows/macos.yml`](.github/workflows/macos.yml)), **OR**
+   - Install **WSL 2 Ubuntu** (`wsl --install -d Ubuntu` in Administrator PowerShell) and run `swift build --product DConnCore && swift test --filter DConnIdentityTests` natively under Linux Swift 6 without weakening Windows host Smart App Control. *(Make sure `Package.swift`'s `[.windows, .linux]` `swift-crypto` condition already covers Linux cleanly!)*
+2. **Or run Swift natively on Windows 11 (irreversible Windows setting warning):**
+   - Open **Windows Security → App & browser control → Smart App Control settings**.
+   - Setting Smart App Control to **Off** allows unsigned toolchain DLLs (`SwiftDriver.dll`) to load, **but Microsoft warns Smart App Control cannot be turned back on without resetting/reinstalling Windows**.
+   - If you choose Option 2, also make sure the **Windows 11 SDK** is installed (`winget install --id Microsoft.WindowsSDK.10.0.26100 -e --source winget`) so `C:\Program Files (x86)\Windows Kits\10\Include` headers exist before running `swift build`.
+
 ---
 
 ## 2. Build, Test, and Run on Windows 11
