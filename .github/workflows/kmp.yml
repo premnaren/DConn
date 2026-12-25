@@ -47,9 +47,12 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
+      - name: Set up Android SDK & accept licenses
+        uses: android-actions/setup-android@v3
+
       - name: Run shared Android host unit tests & assemble KMP Android debug APK
         working-directory: kmp
-        run: ./gradlew :shared:testAndroidHostTest :androidApp:assembleDebug --no-daemon
+        run: bash ./gradlew :shared:testAndroidHostTest :androidApp:assembleDebug --no-daemon
 
       - name: Upload KMP Android Debug APK
         uses: actions/upload-artifact@v4
