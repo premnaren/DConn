@@ -2,7 +2,7 @@
 
 This guide covers building, running, testing, and inspecting **DConn's platform-independent core (`DConnCore`)** natively on **Windows 11**.
 
-> **Important Platform Boundary:** DConn is a native Apple application (`iOS 18+` SwiftUI + CoreBluetooth + Keychain). Windows 11 supports compiling and running all pure-Swift identity, protocol, privacy, routing, and cryptographic logic (`DConnCore` + `DConnIdentityTests` + `DConnApp` headless CLI), as well as Python research/vector verification. **SwiftUI visual UI rendering, Xcode Canvas previews, iOS Simulator, Apple Keychain, and CoreBluetooth BLE require macOS + Xcode 16+.**
+> **Important Platform Boundary:** DConn is a native Apple application (`iOS 18+` SwiftUI + CoreBluetooth + Keychain). Windows 11 supports compiling and running all pure-Swift identity, protocol, privacy, routing, and cryptographic logic (`DConnCore` + all 5 test suites / 65 tests + `DConnApp` headless CLI), as well as Python research/vector verification. **SwiftUI visual UI rendering, Xcode Canvas previews, iOS Simulator, Apple Keychain, and CoreBluetooth BLE require macOS + Xcode 16+.**
 
 ---
 
@@ -57,11 +57,11 @@ Choose one of these three clean options depending on whether you want to modify 
 
 ## 2. Build, Test, and Run on Windows 11
 
-From `c:\Users\premn\DConn` (verified end-to-end on Windows 11 via WSL 2 Ubuntu `26.04` + `Swift 6.4.4`, passing all **47/47 tests** in `0.165s` with zero warnings):
+From `c:\Users\premn\DConn` (verified end-to-end on Windows 11 via WSL 2 Ubuntu `26.04` + `Swift 6.4.4`, passing all **65/65 tests across 5 test targets** with zero warnings):
 
 ```powershell
 # Automated helper (detects WSL 2 Swift first; builds DConnCore + full non-Apple package,
-# runs all 47 tests, runs headless DConnApp, and verifies Python vectors):
+# runs all 65 tests, runs headless DConnApp, and verifies Python vectors):
 .\scripts\run-windows-core.ps1
 ```
 
@@ -74,10 +74,10 @@ swift build --product DConnCore
 # 2. Build all targets with Windows non-Apple platform guards active
 swift build
 
-# 3. Run all 47 cross-platform Dynamic Identity tests (uses swift-crypto + test-only InMemoryIdentitySecretStore)
-swift test --filter DConnIdentityTests
+# 3. Run all 65 cross-platform tests across 5 suites (Identity, Privacy, Networking, Security, Messaging)
+swift test
 
-# 4. Run the headless DConnApp diagnostic check (live epoch & wireID derivation in terminal)
+# 4. Run the headless DConnApp diagnostic check (live epoch, wireID, message ID & padded packet check)
 swift run DConnApp
 
 # 5. Run independent Python cryptographic vector, fairness & boundary hygiene verification
@@ -87,7 +87,7 @@ python scripts/verify_vectors.py
 ### What Runs on Windows vs macOS
 - **Runs on Windows 11 (without Xcode/iOS SDK):**
   - `DConnCore` targets (`DConnIdentity`, `DConnSecurity`, `DConnPrivacy`, `DConnNetworking`, `DConnMessaging`)
-  - `DConnIdentityTests` (`EpochManagerTests`, `IdentityDerivationTests`, `DynamicIdentityManagerTests`, `IdentityTransitionManagerTests`, `PeerAuthenticationManagerTests` — 47 tests)
+  - All 5 `DConnCore` test suites (`DConnIdentityTests` 47, `DConnPrivacyTests` 4, `DConnNetworkingTests` 5, `DConnSecurityTests` 5, `DConnMessagingTests` 4 = 65 tests)
   - `DConnApp` headless verification CLI (`DConnHeadlessEntry` under `#else` in `DConnApp.swift`)
   - `scripts/verify_vectors.py`
 - **Excluded / Empty Stubs on Windows (Apple-Only):**
@@ -102,9 +102,9 @@ python scripts/verify_vectors.py
 Since Windows 11 cannot run Apple's `SwiftUI` Canvas or `iOS Simulator`:
 
 1. **Terminal Live Outputs (`swift test` & `swift run DConnApp`):**
-   - Shows live pass/fail verification of all 47 cryptographic identity, transition-proof replay, and >8-peer fair rotation tests, plus a real-time epoch/wireID derivation printout from `DConnHeadlessEntry`.
+   - Shows live pass/fail verification of all 65 tests across Identity, Privacy, Networking, Security, and Messaging, plus a live epoch/wireID/packet self-check from `DConnHeadlessEntry`.
 2. **VS Code Integration on Windows:**
-   - Install the official **Swift** extension (`sswg.swift-lang`) to get autocomplete, compiler diagnostics, and **Testing Sidebar** play buttons for every `@Suite` and `@Test` in `Tests/DConnIdentityTests/`.
+   - Install the official **Swift** extension (`sswg.swift-lang`) to get autocomplete, compiler diagnostics, and **Testing Sidebar** play buttons for every `@Suite` and `@Test` under `Tests/`.
 3. **Architecture & Protocol Visual Diagrams on Windows:**
    - Open [`ARCHITECTURE.md`](ARCHITECTURE.md) and [`IDENTITY_TRANSITION_AUDIT.md`](IDENTITY_TRANSITION_AUDIT.md) in VS Code with a Mermaid preview extension (`bierner.markdown-mermaid`) or on GitHub to inspect the layered diagram and Noise `XX` handshake sequence diagram.
 4. **Automated Apple + Windows CI Feedback (`.github/workflows/`):**

@@ -35,8 +35,8 @@ On macOS, `DConnIdentity` and `DConnIdentityTests` link **Apple `CryptoKit` dire
 # 1. Build all SwiftPM products (DConnCore, DConnApple, DConnUI, DConnApp)
 swift build
 
-# 2. Run the full Dynamic Identity unit test suite (47 @Test functions)
-swift test --filter DConnIdentityTests
+# 2. Run all DConnCore unit test suites (65 @Test functions across 5 targets)
+swift test
 
 # 3. Run the independent Python reference-vector and storage-boundary verification
 python3 scripts/verify_vectors.py

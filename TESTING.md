@@ -9,10 +9,10 @@
 | Category | Test Suite / Target | Status | Scope |
 |---|---|---|---|
 | **Original BitChat Baseline** | `bitchat-reference` branch (`swift test` + `xcodebuild`) | Pending macOS execution | Verify upstream baseline tests pass unmodified on macOS/Xcode |
-| **Dynamic Identity Unit Tests** | `Tests/DConnIdentityTests/` (`Swift Testing`) | **Written & Vector-Verified via Python** (Swift execution pending macOS) | `EpochManager`, `IdentityDerivationService`, `DynamicIdentityManager`, `IdentityTransitionManager`, `PeerAuthenticationManager` |
-| **BLE Link & Mesh Forwarding** | Planned (`Tests/DConnNetworkingTests/` + 2–3 physical iPhones) | Planned (Phases 1–2) | Discovery, packet exchange, 3-hop chain `A -> B -> C`, TTL clamp, dedup, fragmentation |
-| **Public & Private Messaging** | Planned (`Tests/DConnMessagingTests/`) | Planned (Phase 3) | Public broadcast + gossip sync; Private Noise `XX` E2E encryption & receipts |
-| **Privacy & Passive Observer** | Planned (`Tests/DConnPrivacyTests/` + Python simulation) | Planned (Phases 5–6) | Persistent ID leakage, neighbor omission, packet-size/timing correlation, topology reconstruction |
+| **Dynamic Identity Unit Tests** | `Tests/DConnIdentityTests/` (`47` tests) | **Passed on WSL 2 Swift 6.4.4** (`macOS` pending) | `EpochManager`, `IdentityDerivationService`, `DynamicIdentityManager`, `IdentityTransitionManager`, `PeerAuthenticationManager` |
+| **Core Wire & Privacy Unit Tests** | `Tests/DConnPrivacyTests/` (`4`), `DConnNetworkingTests/` (`5`) | **Passed on WSL 2 Swift 6.4.4** (`macOS` pending) | `DConnMessagePadding` buckets, `DConnRestrictedAnnouncement`, `MetadataPrivacyManager`, `DConnPacketCodec` v1/v2/v3, policy & skew gates |
+| **Core Security & Messaging Tests** | `Tests/DConnSecurityTests/` (`5`), `DConnMessagingTests/` (`4`) | **Passed on WSL 2 Swift 6.4.4** (`macOS` pending) | `DConnNoisePayloadCodec` (`0x01`..`0x26`), `verifyChallenge`/`verifyResponse`, `DConnPublicMessage` / `DConnPrivateMessage`, `DConnMessageDeduplicator` |
+| **Live BLE & Multi-Device Mesh** | Planned (`CoreBluetooth` in `DConnApple` + 2–3 physical iPhones) | Gated on Phase 0 macOS closure (`Phase 1–3`) | Discovery, packet exchange, 3-hop chain `A -> B -> C`, physical Keychain & background modes |
 
 ---
 
@@ -60,6 +60,33 @@
 
 ---
 
+## 2B. Core Protocol, Privacy, Security & Messaging Tests (`18` Additional `@Test` Functions)
+
+### `Tests/DConnPrivacyTests/DConnPrivacyTests.swift` (`4` `@Test` functions)
+- `DConnMessagePadding`: 256-byte bucket selection (`0...2048+`), lossless unpadding under bucket, exact-bucket behavior, and corrupt PKCS#7 trailer rejection.
+- `DConnRestrictedAnnouncement`: canonical TLV encode/decode (`E8` + `64B tagBlock` + `capabilities`), rejection of identity/topology tags `< 0x40`, acceptance of benign future extension tags `>= 0x40`.
+- `RestrictedAnnouncementPolicy`: blocks legacy cleartext announces in `.restricted` mode, leaks zero permanent keys/pseudonyms/`Ki` (`MetadataPrivacyManager.containsSensitiveIdentityMaterial`), and caps mutual-peer matches strictly at `.recognizedHint`.
+- `MetadataPrivacyManager`: padding policy toggles, `[4, 7]` origin TTL bounds, and forbidden-buffer leak detection.
+
+### `Tests/DConnNetworkingTests/DConnPacketCodecTests.swift` (`5` `@Test` functions)
+- `DConnTLVWriter` / `DConnTLVReader`: 1-byte and 2-byte TLV roundtrips, overflow rejection (`>255` in `.oneByte`), truncated TLV error detection.
+- `DConnPacketCodec`: `.dconnPrivacyV3` unpadded & 256B-padded roundtrips (plus exact 256B frame ending in `0x01`), `.legacyV1`, and `.sourceRoutedV2` route encoding/decoding.
+- Negative/fuzz frame validation: truncated header, unsupported version/type, `.isCompressed` flag rejection, trailing unexpected bytes.
+- Policy & skew gates: rejects legacy `.announce` in restricted mode, rejects `.dconnPrivacyV3` source routes under restricted mode, validates `.announceV2` TLV, and enforces `±120_000 ms` clock skew bounds cleanly.
+
+### `Tests/DConnSecurityTests/DConnNoisePayloadTests.swift` (`5` `@Test` functions)
+- `DConnPrivateMessagePayload`: compact (`0x01`) and extended (`0x02`, `256...16_000` B) UTF-8 framing, `allowExtendedPrivateMessage: false` guard, invalid UTF-8 / missing content tag rejections.
+- Receipt validation (`delivered` `0x03`, `readReceipt` `0x02`) rejecting empty/malformed IDs.
+- Out-of-band `DConnVerifyChallengePayload` (`0x10`) & Ed25519-signed `DConnVerifyResponsePayload` (`0x11`) rejecting low-order/all-zero X25519 keys and tampered signers.
+- `DConnAuthenticatedPeerStatePayload` (`0x21`) Ed25519 validation & empty capability rejection; 193-byte `IdentityTransitionProof` (`0x26`) 194B inner codec roundtrip.
+
+### `Tests/DConnMessagingTests/DConnMessagingTests.swift` (`4` `@Test` functions)
+- `DConnPublicMessage.deterministicID`: 32-char SHA-256 hex ID stability vs sender/timestamp/content divergence.
+- `DConnPrivateMessage`: canonical `IdentityFingerprint` persistence across epoch rotations & `toNoisePayload()`.
+- `DConnMessageDeduplicator`: duplicate suppression, bounded capacity FIFO eviction, deterministic TTL expiration via injected clock, `reset()`, and 12-worker concurrent race test (`exact sum = 1` win per round across 20 rounds).
+
+---
+
 ## 3. Platform Verification Matrix
 
 ### A. Windows 11 (`DConnCore` + Headless CLI + Python Checks)
@@ -67,12 +94,12 @@ Runs via **WSL 2 Ubuntu (`x86_64-unknown-linux-gnu`)** on Windows 11 using [`scr
 ```powershell
 .\scripts\run-windows-core.ps1
 ```
-*(Or manually inside WSL / MSVC developer shell: `swift build --product DConnCore`, `swift test --filter DConnIdentityTests`, `swift run DConnApp`, `python scripts/verify_vectors.py`.)*
+*(Or manually inside WSL / MSVC developer shell: `swift build --product DConnCore`, `swift test`, `swift run DConnApp`, `python scripts/verify_vectors.py`.)*
 
 - **Verified Execution on Windows 11 via WSL 2 Ubuntu (`26.04`, Swift `6.4.4`, `apple/swift-crypto 3.15.1`):**
-  - `swift build --product DConnCore` (`1.98s` incremental): **PASS (`0` errors, `0` warnings)**
-  - `swift test --filter DConnIdentityTests`: **PASS — `47` tests in `5` suites passed in `0.165s` (`0` skipped, `0` failures)**
-  - `swift run DConnApp` (`DConnHeadlessEntry`): **PASS** (verified live epoch & `wireID` derivation printout)
+  - `swift build --product DConnCore`: **PASS (`0` errors, `0` warnings)**
+  - `swift test`: **PASS — `65` tests across `9` suites (`DConnIdentityTests`: `47`, `DConnPrivacyTests`: `4`, `DConnNetworkingTests`: `5`, `DConnSecurityTests`: `5`, `DConnMessagingTests`: `4`) passed (`0` skipped, `0` failures)**
+  - `swift run DConnApp` (`DConnHeadlessEntry`): **PASS** (verified live epoch, `wireID`, `DConnPublicMessage`, and padded `DConnPacket` check)
   - `python scripts/verify_vectors.py`: **PASS** (`19` unique vectors, fairness `N=[10,12,17,20]`, core boundaries & storage guards)
   - Native Windows `x86_64-pc-windows-msvc` `.exe` execution remains blocked on this PC due to Smart App Control blocking unsigned `SwiftDriver.dll` (`0xc0e90002`) and missing `Windows Kits\10\Include`; covered by CI [`windows.yml`](.github/workflows/windows.yml).
 
@@ -80,7 +107,7 @@ Runs via **WSL 2 Ubuntu (`x86_64-unknown-linux-gnu`)** on Windows 11 using [`scr
 Uses native Apple `CryptoKit`, `KeychainIdentitySecretStore` (`DConnApple`), `SwiftUI` (`DConnUI`), and validates `bitchat-reference` (`DEVELOPMENT_SETUP_MACOS.md`, automated in [`.github/workflows/macos.yml`](.github/workflows/macos.yml)):
 ```sh
 swift build
-swift test --filter DConnIdentityTests
+swift test
 swift run DConnApp
 xcodebuild build -scheme DConnApple -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO
 xcodebuild build -scheme DConnUI -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO

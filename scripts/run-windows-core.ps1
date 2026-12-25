@@ -41,7 +41,7 @@ SCRATCH="`$HOME/.cache/dconn-wsl-build"
 swift --version
 swift build --scratch-path "`$SCRATCH" --product DConnCore
 swift build --scratch-path "`$SCRATCH"
-swift test --scratch-path "`$SCRATCH" --filter DConnIdentityTests
+swift test --scratch-path "`$SCRATCH"
 swift run --scratch-path "`$SCRATCH" DConnApp
 "@ -replace "`r`n", "`n"
         $runB64 = [Convert]::ToBase64String($utf8NoBom.GetBytes($wslRunScript))
@@ -101,7 +101,7 @@ swift --version
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 swift build --product DConnCore
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-swift test --filter DConnIdentityTests
+swift test
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 swift run DConnApp
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

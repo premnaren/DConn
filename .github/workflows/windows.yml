@@ -33,8 +33,8 @@ jobs:
       - name: Build full Windows package (non-Apple guards)
         run: swift build
 
-      - name: Run DConnIdentity Swift Testing suite
-        run: swift test --filter DConnIdentityTests
+      - name: Run all DConnCore Swift Testing suites (65 tests across 5 targets)
+        run: swift test
 
       - name: Verify headless DConnApp CLI self-check
         run: swift run DConnApp
