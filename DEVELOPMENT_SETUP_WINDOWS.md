@@ -57,7 +57,14 @@ Choose one of these three clean options depending on whether you want to modify 
 
 ## 2. Build, Test, and Run on Windows 11
 
-From `c:\Users\premn\DConn`:
+From `c:\Users\premn\DConn` (you can run the automated checker [`scripts/run-windows-core.ps1`](scripts/run-windows-core.ps1) or invoke commands directly):
+
+```powershell
+# Automated helper (uses WSL 2 Swift if installed, otherwise native Windows MSVC + Swift):
+.\scripts\run-windows-core.ps1
+```
+
+Manual equivalent commands:
 
 ```powershell
 # 1. Build only cross-platform core modules (no SwiftUI / CoreBluetooth / Keychain / Xcode)
