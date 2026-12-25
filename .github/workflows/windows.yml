@@ -19,10 +19,40 @@ jobs:
       - name: Initialize MSVC Developer Environment
         uses: ilammy/msvc-dev-cmd@v1
 
-      - name: Set up Swift 6
-        uses: swift-actions/setup-swift@v3
-        with:
-          swift-version: '6.0'
+      - name: Set up Swift 6 Toolchain for Windows
+        shell: powershell
+        run: |
+          winget install --id Swift.Toolchain -e --source winget --accept-package-agreements --accept-source-agreements
+          $swiftExe = Get-ChildItem -Path @(
+            "$env:LOCALAPPDATA\Programs\Swift\Toolchains",
+            "$env:ProgramFiles\Swift\Toolchains"
+          ) -Filter "swift.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $swiftExe) { throw "swift.exe not found after winget install" }
+          $swiftBin = $swiftExe.DirectoryName
+          $runtimeBin = Get-ChildItem -Path @(
+            "$env:LOCALAPPDATA\Programs\Swift\Runtimes",
+            "$env:ProgramFiles\Swift\Runtimes"
+          ) -Filter "swiftCore.dll" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          $sdkShare = Get-ChildItem -Path @(
+            "$env:LOCALAPPDATA\Programs\Swift\Platforms",
+            "$env:ProgramFiles\Swift\Platforms"
+          ) -Filter "ucrt.modulemap" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          "$swiftBin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          if ($runtimeBin) {
+            "$($runtimeBin.DirectoryName)" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+          if ($sdkShare) {
+            $shareDir = $sdkShare.DirectoryName
+            $sdkRoot = Split-Path -Parent (Split-Path -Parent $shareDir)
+            "SDKROOT=$sdkRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            $ucrtInc = Join-Path $env:UniversalCRTSdkDir "Include\$($env:UCRTVersion.TrimEnd('\'))\ucrt"
+            $umInc = Join-Path $env:UniversalCRTSdkDir "Include\$($env:UCRTVersion.TrimEnd('\'))\um"
+            $vcInc = Join-Path $env:VCToolsInstallDir "include"
+            Copy-Item (Join-Path $shareDir "ucrt.modulemap") (Join-Path $ucrtInc "module.modulemap") -Force
+            Copy-Item (Join-Path $shareDir "winsdk.modulemap") (Join-Path $umInc "module.modulemap") -Force
+            Copy-Item (Join-Path $shareDir "visualc.modulemap") (Join-Path $vcInc "module.modulemap") -Force
+            Copy-Item (Join-Path $shareDir "visualc.apinotes") (Join-Path $vcInc "visualc.apinotes") -Force
+          }
 
       - name: Check Swift version
         run: swift --version

@@ -230,17 +230,11 @@ public final class EpochManager: Sendable {
     /// Decodes an exact 8-byte big-endian buffer into a `UInt64` epoch index.
     public static func decodeEpochBigEndian(_ data: Data) -> UInt64? {
         guard data.count == 8 else { return nil }
-        return data.withUnsafeBytes { raw in
-            let bytes = raw.bindMemory(to: UInt8.self)
-            return (UInt64(bytes[0]) << 56)
-                | (UInt64(bytes[1]) << 48)
-                | (UInt64(bytes[2]) << 40)
-                | (UInt64(bytes[3]) << 32)
-                | (UInt64(bytes[4]) << 24)
-                | (UInt64(bytes[5]) << 16)
-                | (UInt64(bytes[6]) << 8)
-                | UInt64(bytes[7])
+        var acc: UInt64 = 0
+        for byte in data {
+            acc = (acc << 8) | UInt64(byte)
         }
+        return acc
     }
 
     /// Returns the inclusive candidate epoch range `[max(0, e - tol) ... e + tol]`,
