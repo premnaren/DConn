@@ -23,11 +23,11 @@ import org.dconn.mesh.messaging.DConnMeshRuntime
 import org.dconn.mesh.platform.AndroidPlatformLogger
 import org.dconn.mesh.platform.AndroidSystemClock
 import org.dconn.mesh.storage.AndroidKeystoreSecretStore
-import org.dconn.mesh.storage.InMemoryMessageRepository
+import org.dconn.mesh.storage.EncryptedMessageRepository
 
 /**
  * Lifecycle-aware Android foreground service hosting DConn's [DConnMeshNode], [AndroidBleTransport],
- * and [DConnMeshRuntime] so active BLE advertising, scanning, and GATT relay continue while backgrounded.
+ * [EncryptedMessageRepository], and [DConnMeshRuntime].
  */
 class DConnBleForegroundService : Service() {
 
@@ -40,14 +40,14 @@ class DConnBleForegroundService : Service() {
 
     inner class LocalBinder : Binder() {
         val runtime: DConnMeshRuntime get() = this@DConnBleForegroundService.meshRuntime
-        val messageRepository: InMemoryMessageRepository get() = this@DConnBleForegroundService.repository
+        val messageRepository: EncryptedMessageRepository get() = this@DConnBleForegroundService.repository
         fun startMesh() = startMeshAsync()
         fun stopMesh() = stopMeshAsync()
     }
 
     private val binder = LocalBinder()
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private lateinit var repository: InMemoryMessageRepository
+    private lateinit var repository: EncryptedMessageRepository
     private lateinit var meshRuntime: DConnMeshRuntime
 
     override fun onCreate() {
@@ -64,7 +64,7 @@ class DConnBleForegroundService : Service() {
             clock = AndroidSystemClock,
             logger = logger,
         )
-        repository = InMemoryMessageRepository()
+        repository = EncryptedMessageRepository(secretStore = keyStore)
         meshRuntime = DConnMeshRuntime(
             meshNode = meshNode,
             transport = bleTransport,
@@ -106,9 +106,7 @@ class DConnBleForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder = binder
 
     override fun onDestroy() {
-        serviceScope.launch {
-            meshRuntime.stop()
-        }
+        serviceScope.launch { meshRuntime.stop() }
         serviceScope.cancel()
         super.onDestroy()
     }

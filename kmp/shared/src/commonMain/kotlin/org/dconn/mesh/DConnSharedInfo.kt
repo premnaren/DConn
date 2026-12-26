@@ -9,7 +9,7 @@ package org.dconn.mesh
 object DConnSharedInfo {
     const val APP_NAME = "DConn"
     const val BUNDLE_ID = "org.dconn.mesh"
-    const val MIGRATION_PHASE = "Phase A — KMP Foundation"
+    const val MIGRATION_PHASE = "v1.0 — KMP Android & Windows"
 
     // Dedicated DConn GATT Service & Characteristic UUIDs
     const val BLE_SERVICE_UUID = "D8C0AA01-7B2E-4F19-9A3C-5E7D2B8F1001"

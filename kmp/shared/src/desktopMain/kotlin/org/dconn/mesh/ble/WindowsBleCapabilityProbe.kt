@@ -86,23 +86,41 @@ object WindowsBleCapabilityProbe {
             val process = ProcessBuilder(dotnet, dll.absolutePath, "--probe")
                 .redirectErrorStream(false)
                 .start()
-            val finished = process.waitFor(5, TimeUnit.SECONDS)
+            val finished = process.waitFor(10, TimeUnit.SECONDS)
             if (!finished) {
                 process.destroyForcibly()
                 return WindowsBleCapabilities(
                     isWindowsHost = true,
                     bridgeAvailable = false,
+                    radioState = BleRadioState.UNSUPPORTED,
                     diagnosticMessage = "windows-ble-host --probe timed out",
                 )
             }
-            val lines = process.inputStream.bufferedReader().readLines()
-            val parsed = lines.firstNotNullOfOrNull { line ->
+            val stdoutLines = process.inputStream.bufferedReader().readLines()
+            val stderrText = process.errorStream.bufferedReader().readText().trim()
+            val exitCode = process.exitValue()
+            if (exitCode != 0) {
+                val blockedByPolicy = stderrText.contains("0x800711C7") ||
+                    stderrText.contains("Application Control", ignoreCase = true)
+                return WindowsBleCapabilities(
+                    isWindowsHost = true,
+                    bridgeAvailable = false,
+                    radioState = BleRadioState.UNSUPPORTED,
+                    diagnosticMessage = if (blockedByPolicy) {
+                        "Blocked by Windows Smart App Control (0x800711C7); requires Authenticode signing for local execution"
+                    } else {
+                        "windows-ble-host exited with code $exitCode: ${stderrText.take(180)}"
+                    },
+                )
+            }
+            val parsed = stdoutLines.firstNotNullOfOrNull { line ->
                 WindowsBleIpcCodec.parseEvent(line, isWindowsHost = true) as? WindowsBleIpcEvent.Capabilities
             }
             parsed?.capabilities ?: WindowsBleCapabilities(
                 isWindowsHost = true,
-                bridgeAvailable = true,
-                diagnosticMessage = "Probe returned unparseable output (exit=${process.exitValue()})",
+                bridgeAvailable = false,
+                radioState = BleRadioState.UNSUPPORTED,
+                diagnosticMessage = "Probe returned unparseable output (exit=$exitCode)",
             )
         } catch (e: Exception) {
             WindowsBleCapabilities(

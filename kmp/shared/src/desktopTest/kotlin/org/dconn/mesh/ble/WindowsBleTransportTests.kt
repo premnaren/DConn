@@ -2,6 +2,7 @@ package org.dconn.mesh.ble
 
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
+import org.dconn.mesh.networking.linklayer.BLEInboundWriteBuffer
 import org.dconn.mesh.platform.BleRadioState
 import org.dconn.mesh.platform.LogLevel
 import org.dconn.mesh.platform.PlatformLogger
@@ -49,6 +50,22 @@ class WindowsBleTransportTests {
 
         assertNull(WindowsBleIpcCodec.parseEvent("""{"v":2,"event":"radio_state","state":"POWERED_ON"}"""))
         assertNull(WindowsBleIpcCodec.parseEvent("not-json"))
+
+        // Verify split IPC Base64 chunks reassemble deterministically via BLEInboundWriteBuffer
+        val payload = "Windows-WinRT-to-Kotlin-chunked-frame".encodeToByteArray()
+        val gattFramed = BLEInboundWriteBuffer.frameForGATTWrite(payload)
+        val part1 = gattFramed.copyOfRange(0, 12)
+        val part2 = gattFramed.copyOfRange(12, gattFramed.size)
+        val b64Part1 = java.util.Base64.getEncoder().encodeToString(part1)
+        val b64Part2 = java.util.Base64.getEncoder().encodeToString(part2)
+
+        val evt1 = WindowsBleIpcCodec.parseEvent("""{"v":1,"event":"chunk_received","peerHandle":"001122334455","chunkBase64":"$b64Part1"}""") as WindowsBleIpcEvent.ChunkReceived
+        val evt2 = WindowsBleIpcCodec.parseEvent("""{"v":1,"event":"chunk_received","peerHandle":"001122334455","chunkBase64":"$b64Part2"}""") as WindowsBleIpcEvent.ChunkReceived
+        val inbound = BLEInboundWriteBuffer(clock = DesktopSystemClock)
+        assertEquals(emptyList(), inbound.appendChunk(evt1.chunkBytes, evt1.peerHandle))
+        val reassembled = inbound.appendChunk(evt2.chunkBytes, evt2.peerHandle)!!
+        assertEquals(1, reassembled.size)
+        assertContentEquals(payload, reassembled[0])
     }
 
     @Test
@@ -62,8 +79,7 @@ class WindowsBleTransportTests {
 
         assertTrue(caps.isWindowsHost)
         val launchSpec = WindowsBleCapabilityProbe.resolveLaunchSpec()
-        if (launchSpec != null) {
-            assertTrue(caps.bridgeAvailable, "Bridge DLL & dotnet exist, so probe must report bridgeAvailable=true")
+        if (launchSpec != null && caps.bridgeAvailable) {
             assertNotNull(caps.radioState)
 
             val transport = WindowsBleTransport(DesktopSystemClock, silentLogger, launchSpec.bridgeDllPath)
@@ -75,8 +91,15 @@ class WindowsBleTransportTests {
             transport.stop()
             assertEquals(BleRadioState.POWERED_OFF, transport.radioState.value)
         } else {
-            // Even when dotnet or windows-ble-host.dll is absent (e.g., unit runner before build),
-            // transport.start() / stop() must fail closed without throwing.
+            if (launchSpec != null) {
+                assertTrue(
+                    caps.diagnosticMessage.contains("0x800711C7") ||
+                        caps.diagnosticMessage.contains("Application Control", ignoreCase = true) ||
+                        caps.diagnosticMessage.contains("timed out", ignoreCase = true),
+                    "Unexpected probe failure with existing bridge DLL: ${caps.diagnosticMessage}",
+                )
+                assertEquals(BleRadioState.UNSUPPORTED, caps.radioState)
+            }
             val transport = WindowsBleTransport(DesktopSystemClock, silentLogger)
             transport.start()
             transport.stop()

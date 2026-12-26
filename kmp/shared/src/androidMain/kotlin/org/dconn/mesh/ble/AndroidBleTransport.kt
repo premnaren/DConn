@@ -103,6 +103,7 @@ class AndroidBleTransport(
 
     private val connectedGatts = mutableMapOf<String, BluetoothGatt>()
     private val writeCharacteristics = mutableMapOf<String, BluetoothGattCharacteristic>()
+    private val readyClientPeers = mutableSetOf<String>()
     private val peerMtuPayloadLimits = mutableMapOf<String, Int>()
     private val inFlightClientWrites = mutableMapOf<String, InFlightWrite>()
     private val inFlightServerNotifs = mutableMapOf<String, InFlightWrite>()
@@ -117,9 +118,8 @@ class AndroidBleTransport(
                     BluetoothAdapter.STATE_ON -> {
                         updateRadioStateLocked()
                         if (isStarted) {
-                            startAdvertisingLocked()
-                            startScanningLocked()
                             startGattServerLocked()
+                            startScanningLocked()
                         }
                     }
                     BluetoothAdapter.STATE_OFF, BluetoothAdapter.STATE_TURNING_OFF -> {
@@ -146,7 +146,6 @@ class AndroidBleTransport(
             }
 
             startGattServerLocked()
-            startAdvertisingLocked()
             startScanningLocked()
         }
     }
@@ -189,9 +188,11 @@ class AndroidBleTransport(
         priority: BLEOutboundWritePriority,
     ) {
         when {
-            connectedGatts.containsKey(peerHandle) && writeCharacteristics.containsKey(peerHandle) -> {
+            connectedGatts.containsKey(peerHandle) -> {
                 outboundWrites.enqueue(framed, peerHandle, priority)
-                drainClientWriteLocked(peerHandle)
+                if (writeCharacteristics.containsKey(peerHandle)) {
+                    drainClientWriteLocked(peerHandle)
+                }
             }
             subscribedCentrals.containsKey(peerHandle) -> {
                 outboundNotifications.enqueue(framed, peerHandle)
@@ -321,6 +322,7 @@ class AndroidBleTransport(
         localCharacteristic = null
         connectedGatts.clear()
         writeCharacteristics.clear()
+        readyClientPeers.clear()
         peerMtuPayloadLimits.clear()
         inFlightClientWrites.clear()
         inFlightServerNotifs.clear()
@@ -403,11 +405,11 @@ class AndroidBleTransport(
                     connectedGatts[address] = gatt
                     peerMtuPayloadLimits[address] = DEFAULT_CHUNK_MTU
                     scheduler.markConnected(address, -70)
-                    emitEvent(BleLinkEvent.PeerConnected(address))
                     if (!gatt.requestMtu(REQUESTED_MTU)) {
                         gatt.discoverServices()
                     }
                 } else {
+                    val wasReady = readyClientPeers.remove(address)
                     connectedGatts.remove(address)
                     writeCharacteristics.remove(address)
                     peerMtuPayloadLimits.remove(address)
@@ -423,7 +425,9 @@ class AndroidBleTransport(
                         gatt.close()
                     } catch (_: Exception) {
                     }
-                    emitEvent(BleLinkEvent.PeerDisconnected(address))
+                    if (wasReady) {
+                        emitEvent(BleLinkEvent.PeerDisconnected(address))
+                    }
                 }
             }
         }
@@ -449,9 +453,11 @@ class AndroidBleTransport(
                 gatt.setCharacteristicNotification(ch, true)
                 val cccd = ch.getDescriptor(CCCD_UUID)
                 if (cccd != null) {
-                    writeDescriptorCompat(gatt, cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+                    if (!writeDescriptorCompat(gatt, cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)) {
+                        markClientReadyLocked(address)
+                    }
                 } else {
-                    drainClientWriteLocked(address)
+                    markClientReadyLocked(address)
                 }
             }
         }
@@ -459,7 +465,7 @@ class AndroidBleTransport(
         override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
             val address = gatt.device?.address ?: return
             bleExecutor.execute {
-                drainClientWriteLocked(address)
+                markClientReadyLocked(address)
             }
         }
 
@@ -500,6 +506,14 @@ class AndroidBleTransport(
     }
 
     private val gattServerCallback = object : BluetoothGattServerCallback() {
+        override fun onServiceAdded(status: Int, service: BluetoothGattService?) {
+            bleExecutor.execute {
+                if (status == BluetoothGatt.GATT_SUCCESS && service?.uuid == SERVICE_UUID && isStarted) {
+                    startAdvertisingLocked()
+                }
+            }
+        }
+
         override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
             val address = device.address ?: return
             bleExecutor.execute {
@@ -533,7 +547,11 @@ class AndroidBleTransport(
             val address = device.address ?: return
             bleExecutor.execute {
                 if (descriptor.uuid == CCCD_UUID) {
-                    if (value != null && value.contentEquals(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)) {
+                    val enableNotify = value != null && (
+                        value.contentEquals(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) ||
+                            value.contentEquals(BluetoothGattDescriptor.ENABLE_INDICATION_VALUE)
+                        )
+                    if (enableNotify) {
                         subscribedCentrals[address] = device
                         emitEvent(BleLinkEvent.PeerConnected(address))
                     } else {
@@ -578,6 +596,13 @@ class AndroidBleTransport(
                 drainServerNotificationsLocked()
             }
         }
+    }
+
+    private fun markClientReadyLocked(address: String) {
+        if (readyClientPeers.add(address)) {
+            emitEvent(BleLinkEvent.PeerConnected(address))
+        }
+        drainClientWriteLocked(address)
     }
 
     private fun handleInboundBytesLocked(fromAddress: String, chunk: ByteArray) {

@@ -69,6 +69,7 @@ internal sealed class WinRtBleBridge : IAsyncDisposable
     private sealed class ClientLink
     {
         public required BluetoothLEDevice Device { get; init; }
+        public required GattDeviceService Service { get; init; }
         public required GattCharacteristic Characteristic { get; init; }
         public GattSession? Session { get; init; }
     }
@@ -96,13 +97,18 @@ internal sealed class WinRtBleBridge : IAsyncDisposable
             }
 
             Radio? radio = null;
+            var radioDenied = false;
             try
             {
                 radio = await adapter.GetRadioAsync();
             }
+            catch (UnauthorizedAccessException)
+            {
+                radioDenied = true;
+            }
             catch
             {
-                // Some restricted drivers deny GetRadioAsync while still reporting adapter flags.
+                // Other driver-specific GetRadioAsync errors fall back to UNKNOWN.
             }
 
             return new
@@ -116,7 +122,7 @@ internal sealed class WinRtBleBridge : IAsyncDisposable
                 hasExtendedAdv = adapter.IsExtendedAdvertisingSupported,
                 maxAdvLen = (int)adapter.MaxAdvertisementDataLength,
                 radioName = radio?.Name ?? "Bluetooth",
-                radioState = MapRadioState(adapter, radio),
+                radioState = MapRadioState(adapter, radio, radioDenied),
             };
         }
         catch (Exception ex)
@@ -323,6 +329,7 @@ internal sealed class WinRtBleBridge : IAsyncDisposable
             var charsResult = await service.GetCharacteristicsForUuidAsync(_characteristicUuid, BluetoothCacheMode.Uncached);
             if (charsResult.Status != GattCommunicationStatus.Success || charsResult.Characteristics.Count == 0)
             {
+                service.Dispose();
                 device.Dispose();
                 IpcOut.EmitError("CHAR_NOT_FOUND", $"Characteristic {_characteristicUuid} missing on {peerHandle}");
                 return;
@@ -358,6 +365,7 @@ internal sealed class WinRtBleBridge : IAsyncDisposable
                 _clientLinks[peerHandle] = new ClientLink
                 {
                     Device = device,
+                    Service = service,
                     Characteristic = ch,
                     Session = session,
                 };
@@ -571,6 +579,7 @@ internal sealed class WinRtBleBridge : IAsyncDisposable
             if (_clientLinks.Remove(peerHandle, out var link))
             {
                 link.Session?.Dispose();
+                link.Service.Dispose();
                 link.Device.Dispose();
             }
             _peerMtu.Remove(peerHandle);
@@ -591,6 +600,7 @@ internal sealed class WinRtBleBridge : IAsyncDisposable
             foreach (var link in _clientLinks.Values)
             {
                 link.Session?.Dispose();
+                link.Service.Dispose();
                 link.Device.Dispose();
             }
             _clientLinks.Clear();
@@ -611,9 +621,10 @@ internal sealed class WinRtBleBridge : IAsyncDisposable
         return ValueTask.CompletedTask;
     }
 
-    private static string MapRadioState(BluetoothAdapter adapter, Radio? radio)
+    private static string MapRadioState(BluetoothAdapter adapter, Radio? radio, bool radioDenied = false)
     {
         if (!adapter.IsLowEnergySupported) return "UNSUPPORTED";
+        if (radioDenied) return "UNAUTHORIZED";
         if (radio == null) return "UNKNOWN";
         return radio.State switch
         {
