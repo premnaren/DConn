@@ -37,3 +37,7 @@ __pycache__/
 .pytest_cache/
 .venv/
 venv/
+
+# .NET / Windows WinRT BLE Host build outputs
+kmp/windows-ble-host/bin/
+kmp/windows-ble-host/obj/

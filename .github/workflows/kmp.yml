@@ -24,6 +24,16 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build Windows WinRT BLE bridge & probe capabilities
+        working-directory: kmp/windows-ble-host
+        run: |
+          dotnet build -c Release
+          dotnet bin/Release/net8.0-windows10.0.19041.0/windows-ble-host.dll --probe
+
       - name: Run KMP shared desktop & windowsApp tests
         working-directory: kmp
         run: .\gradlew.bat :shared:desktopTest :windowsApp:desktopTest :windowsApp:compileKotlinDesktop --no-daemon
