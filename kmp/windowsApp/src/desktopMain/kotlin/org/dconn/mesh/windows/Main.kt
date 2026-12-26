@@ -20,6 +20,7 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -39,7 +40,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.dconn.mesh.DConnSharedInfo
+import org.dconn.mesh.ble.WindowsBleCapabilities
 import org.dconn.mesh.ble.WindowsBleCapabilityProbe
 import org.dconn.mesh.ble.WindowsBleTransport
 import org.dconn.mesh.messaging.DConnMeshNode
@@ -58,7 +61,6 @@ fun main() = application {
         val logger = remember { DesktopPlatformLogger() }
         val keyStore = remember { WindowsDpapiSecretStore() }
         val repository = remember { EncryptedMessageRepository(secretStore = keyStore) }
-        val capabilities = remember { WindowsBleCapabilityProbe.probe() }
         val meshRuntime = remember {
             val node = DConnMeshNode(
                 label = "DConn-Windows",
@@ -89,8 +91,23 @@ fun main() = application {
             var publicDraft by remember { mutableStateOf("") }
             var privateDraft by remember { mutableStateOf("") }
             var selectedPeerFingerprintHex by remember { mutableStateOf<String?>(null) }
-            var currentCaps by remember { mutableStateOf(capabilities) }
+            var currentCaps by remember {
+                mutableStateOf(
+                    WindowsBleCapabilities(
+                        isWindowsHost = WindowsDpapiSecretStore.isWindowsHost(),
+                        bridgeAvailable = false,
+                        diagnosticMessage = "Probing WinRT Bluetooth hardware...",
+                    ),
+                )
+            }
+            var isProbing by remember { mutableStateOf(false) }
             val uiScope = rememberCoroutineScope()
+
+            LaunchedEffect(Unit) {
+                isProbing = true
+                currentCaps = withContext(Dispatchers.IO) { WindowsBleCapabilityProbe.probe() }
+                isProbing = false
+            }
 
             Surface(modifier = Modifier.fillMaxSize()) {
                 Column(
@@ -122,7 +139,22 @@ fun main() = application {
                             enabled = !snapshot.isWiped,
                         ) { Text("Start BLE") }
                         OutlinedButton(onClick = { uiScope.launch { meshRuntime.stop() } }) { Text("Stop BLE") }
-                        OutlinedButton(onClick = { currentCaps = WindowsBleCapabilityProbe.probe() }) { Text("Probe Hardware") }
+                        OutlinedButton(
+                            onClick = {
+                                if (!isProbing) {
+                                    isProbing = true
+                                    uiScope.launch {
+                                        currentCaps = withContext(Dispatchers.IO) { WindowsBleCapabilityProbe.probe() }
+                                        isProbing = false
+                                    }
+                                }
+                            },
+                            enabled = !isProbing,
+                        ) { Text(if (isProbing) "Probing..." else "Probe Hardware") }
+                        OutlinedButton(
+                            onClick = { uiScope.launch { meshRuntime.sendRestrictedAnnouncement() } },
+                            enabled = !snapshot.isWiped,
+                        ) { Text("Announce") }
                         OutlinedButton(
                             onClick = { uiScope.launch { meshRuntime.rotateEpochAndBroadcastUpdates() } },
                             enabled = !snapshot.isWiped,

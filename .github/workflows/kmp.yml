@@ -65,7 +65,7 @@ jobs:
         run: |
           sed -i 's/\r$//' gradlew
           chmod +x gradlew
-          ./gradlew :shared:testAndroidHostTest :androidApp:assembleDebug --no-daemon
+          ./gradlew :shared:testAndroidHostTest :androidApp:testDebugUnitTest :androidApp:assembleDebug --no-daemon
 
       - name: Upload KMP Android Debug APK
         uses: actions/upload-artifact@v4
